@@ -93,12 +93,19 @@ impl Snapshot {
 }
 
 #[derive(Debug)]
+struct UnconfirmedSave {
+    operation_count: usize,
+    source: String,
+}
+
+#[derive(Debug)]
 pub struct Editor {
     document: Document,
     saved_revision: Revision,
     pending: Vec<Edit>,
     undo: Vec<Edit>,
     redo: Vec<Edit>,
+    unconfirmed: Option<UnconfirmedSave>,
 }
 
 impl Editor {
@@ -109,6 +116,7 @@ impl Editor {
             pending: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),
+            unconfirmed: None,
         }
     }
 
@@ -164,8 +172,10 @@ impl Editor {
         true
     }
 
-    /// Flushes the pending queue in a single revision. Callers choose when to
-    /// flush. Errors preserve local edits and never advance the saved revision.
+    /// Flushes queued edits in a single revision. Callers choose when to flush.
+    /// After a storage error, retries send the same prefix until it is confirmed.
+    /// If that retry conflicts, read the current snapshot and call
+    /// [Self::confirm_saved] before attempting conflict resolution.
     pub fn flush<S: RevisionStore>(
         &mut self,
         store: &mut S,
@@ -178,14 +188,71 @@ impl Editor {
             .saved_revision
             .checked_add(1)
             .ok_or(SaveError::Rejected(CommitError::RevisionExhausted))?;
-        store.commit(SaveBatch {
+        let operation_count = self
+            .unconfirmed
+            .as_ref()
+            .map_or(self.pending.len(), |save| save.operation_count);
+        match store.commit(SaveBatch {
             expected_revision: self.saved_revision,
             revision,
-            operations: &self.pending,
-        })?;
+            operations: &self.pending[..operation_count],
+        }) {
+            Ok(()) => {
+                self.accept_save(revision, operation_count);
+                Ok(Some(revision))
+            }
+            Err(error @ SaveError::Storage(_)) => {
+                self.unconfirmed.get_or_insert_with(|| UnconfirmedSave {
+                    operation_count,
+                    source: self.document.export().to_owned(),
+                });
+                Err(error)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Confirms an interrupted save by comparing its exact source and target
+    /// revision against a fresh store snapshot. Later local edits and history
+    /// are preserved. A mismatch leaves the editor intact.
+    pub fn confirm_saved(&mut self, stored: &Snapshot) -> bool {
+        let Some(save) = &self.unconfirmed else {
+            return false;
+        };
+        if self.saved_revision.checked_add(1) != Some(stored.revision)
+            || stored.document.format() != self.document.format()
+            || stored.document.export() != save.source
+        {
+            return false;
+        }
+
+        self.accept_save(stored.revision, save.operation_count);
+        true
+    }
+
+    /// Starts from a newer stored revision and queues the caller's resolved
+    /// source as a new edit. The caller can inspect both versions before choosing
+    /// the resolution. History now starts at the newer stored document because
+    /// earlier byte offsets belong to the old source.
+    pub fn resolve_conflict(&mut self, stored: Snapshot, resolved: String) -> bool {
+        if stored.revision <= self.saved_revision {
+            return false;
+        }
+
+        *self = Self::new(stored);
+        let full_source = 0..self.document.export().len();
+        self.edit(Edit {
+            range: full_source,
+            replacement: resolved,
+        })
+        .expect("the full source range is valid");
+        true
+    }
+
+    fn accept_save(&mut self, revision: Revision, operation_count: usize) {
         self.saved_revision = revision;
-        self.pending.clear();
-        Ok(Some(revision))
+        drop(self.pending.drain(..operation_count));
+        self.unconfirmed = None;
     }
 }
 

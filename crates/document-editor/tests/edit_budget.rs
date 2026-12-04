@@ -18,25 +18,29 @@ fn markdown_edit_and_tree_refresh_p95_on_one_megabyte() {
     let source = section.repeat(BYTES.div_ceil(section.len()))[..BYTES].to_owned();
     let mut editor = Editor::new(Snapshot::new(0, Document::import(Format::Markdown, source)));
     let blocks = editor.document().blocks().len();
-    let offset = editor.document().export().find("paragraph").unwrap();
+    let offset = editor.document().export().find("A paragraph").unwrap();
+    let heading = "### Inserted heading\n\n";
 
     let mut samples = [Duration::ZERO; SAMPLES];
     for (index, sample) in samples.iter_mut().enumerate() {
-        let (old, new) = if index % 2 == 0 {
-            ("paragraph", "block")
+        let (end, replacement, block_count) = if index % 2 == 0 {
+            (offset, heading, blocks + 1)
         } else {
-            ("block", "paragraph")
+            (offset + heading.len(), "", blocks)
         };
         let start = Instant::now();
         assert!(editor
             .edit(Edit {
-                range: offset..offset + old.len(),
-                replacement: new.into()
+                range: offset..end,
+                replacement: replacement.into(),
             })
             .unwrap());
-        assert_eq!(editor.document().blocks().len(), blocks);
+        assert_eq!(editor.document().blocks().len(), block_count);
         *sample = start.elapsed();
-        assert_eq!(&editor.document().export()[offset..offset + new.len()], new);
+        assert_eq!(
+            editor.document().export()[offset..].starts_with(heading),
+            index % 2 == 0
+        );
     }
 
     samples.sort_unstable();

@@ -138,7 +138,7 @@ fn undo_and_redo_persist_across_flushes() {
 }
 
 #[test]
-fn storage_failures_keep_pending_operations_retryable_without_overwriting() {
+fn retry_flushes_the_original_prefix_after_a_storage_failure() {
     let mut store = MemoryStore::new(3, "original");
     let mut editor = store.open();
     editor.edit(edit(0..8, "edited")).unwrap();
@@ -151,17 +151,29 @@ fn storage_failures_keep_pending_operations_retryable_without_overwriting() {
     assert_eq!(store.current.revision(), 3);
     assert_eq!(store.current.document().export(), "original");
     assert_eq!(editor.saved_revision(), 3);
-    assert_eq!(editor.pending_operations().len(), 1);
+
+    editor.edit(edit(6..6, "!")).unwrap();
+    assert_eq!(editor.pending_operations().len(), 2);
     store.fail_before_commit = false;
     assert_eq!(editor.flush(&mut store), Ok(Some(4)));
     assert_eq!(store.current.document().export(), "edited");
+    assert_eq!(editor.pending_operations().len(), 1);
+    assert_eq!(editor.flush(&mut store), Ok(Some(5)));
+    assert_eq!(store.current.document().export(), "edited!");
+}
 
+#[test]
+fn read_back_after_a_lost_response_confirms_only_the_interrupted_batch() {
+    let mut store = MemoryStore::new(4, "edited");
+    let mut editor = store.open();
     editor.edit(edit(6..6, "!")).unwrap();
     store.lose_response = true;
     assert_eq!(
         editor.flush(&mut store),
         Err(SaveError::Storage("response lost"))
     );
+
+    editor.edit(edit(7..7, " more")).unwrap();
     store.lose_response = false;
     assert_eq!(
         editor.flush(&mut store),
@@ -170,10 +182,64 @@ fn storage_failures_keep_pending_operations_retryable_without_overwriting() {
             actual: 5
         }))
     );
-    assert_eq!(store.current.revision(), 5);
-    assert_eq!(store.current.document().export(), "edited!");
+    assert!(!editor.confirm_saved(&Snapshot::new(
+        5,
+        Document::import(Format::Markdown, "a different writer's text"),
+    )));
+    assert_eq!(editor.pending_operations().len(), 2);
     assert_eq!(editor.saved_revision(), 4);
+
+    assert!(editor.confirm_saved(&store.current));
     assert_eq!(editor.pending_operations().len(), 1);
+    assert_eq!(editor.document().export(), "edited! more");
+    assert_eq!(editor.saved_revision(), 5);
+    assert_eq!(editor.flush(&mut store), Ok(Some(6)));
+    assert_eq!(store.current.document().export(), "edited! more");
+
+    assert!(editor.undo());
+    assert!(editor.undo());
+    assert_eq!(editor.flush(&mut store), Ok(Some(7)));
+    assert_eq!(store.current.document().export(), "edited");
+}
+
+#[test]
+fn an_explicit_conflict_resolution_can_merge_local_and_remote_edits() {
+    let mut store = MemoryStore::new(0, "title\nbody");
+    let mut remote = store.open();
+    let mut local = store.open();
+    remote.edit(edit(0..5, "new title")).unwrap();
+    remote.flush(&mut store).unwrap();
+    local.edit(edit(6..10, "new body")).unwrap();
+
+    assert_eq!(
+        local.flush(&mut store),
+        Err(SaveError::Rejected(CommitError::Conflict {
+            expected: 0,
+            actual: 1
+        }))
+    );
+    assert!(!local.confirm_saved(&store.current));
+    assert_eq!(local.document().export(), "title\nnew body");
+    assert_eq!(store.current.document().export(), "new title\nbody");
+
+    assert!(!local.resolve_conflict(
+        Snapshot::new(0, Document::import(Format::Markdown, "old")),
+        "obsolete".into(),
+    ));
+    assert_eq!(local.document().export(), "title\nnew body");
+    assert!(local.resolve_conflict(
+        Snapshot::new(
+            store.current.revision(),
+            Document::import(Format::Markdown, store.current.document().export()),
+        ),
+        "new title\nnew body".into(),
+    ));
+    assert_eq!(local.flush(&mut store), Ok(Some(2)));
+    assert_eq!(store.current.document().export(), "new title\nnew body");
+    assert!(local.undo());
+    assert!(!local.undo());
+    assert_eq!(local.flush(&mut store), Ok(Some(3)));
+    assert_eq!(store.current.document().export(), "new title\nbody");
 }
 
 #[test]
