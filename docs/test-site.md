@@ -4,7 +4,7 @@ Use lane key `docsmvp` for the first proof. Later lanes use a hyphen-free `docs`
 
 Build the Rust API with `worker-build --release -- --locked` in `workers/api`. Build the web bundle with `npm ci` and `npm run build` in `web`. Use the deployment version of core OIDC on the lane's synthetic issuer and register the web Worker as a public client with its exact `/auth/callback` redirect URI. Apply the issuer's own migrations. Apply `workers/api/migrations` to the app database.
 
-On the web Worker, set `DOCS_TEST_ENABLED=true`, `DOCS_ORIGIN` to its exact HTTPS origin, `CORE_ISSUER` to the test issuer origin, `CORE_CLIENT_ID` to the registered client, and `CF_WEB_ANALYTICS_TOKEN` to the lane beacon token. Bind `DOCUMENTS` to the Rust Worker. Use a random 32-byte base64url `DOCS_COOKIE_KEY` Worker secret.
+On the web Worker, set `DOCS_TEST_ENABLED=true`, `DOCS_ORIGIN` to its exact HTTPS origin, `CORE_ISSUER` to the test issuer origin, `CORE_CLIENT_ID` to the registered client, and `CF_WEB_ANALYTICS_TOKEN` to the lane beacon token. Bind `CORE_AUTH` to the issuer for OIDC backchannel requests and `DOCUMENTS` to the document API Worker. Use a random 32-byte base64url `DOCS_COOKIE_KEY` Worker secret.
 
 On the API Worker, bind `DOCUMENTS_DB` and set `DOCS_TEST_ENABLED=true`, the same `CORE_ISSUER`, and `TEST_LANE` to the lane key. Set `KOFRA_ENDPOINT`, `KOFRA_REGION` and `KOFRA_BUCKET` to the staging customer bucket. Load `KOFRA_ACCESS_KEY_ID` and `KOFRA_SECRET_ACCESS_KEY` as Worker secrets. Scope the test credentials to the disposable test data. Bodies use keys below `lanes/<key>/documents/`.
 

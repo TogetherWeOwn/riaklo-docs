@@ -16,7 +16,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def call(browser, url, status=200, data=None, headers=None):
-    request = urllib.request.Request(url, data, {"Accept": "text/html", **(headers or {})})
+    request = urllib.request.Request(url, data, {"Accept": "text/html", "User-Agent": "DocumentEditorStagingSmoke/1.0", **(headers or {})})
     try:
         response = browser.open(request, timeout=30)
     except urllib.error.HTTPError as error:

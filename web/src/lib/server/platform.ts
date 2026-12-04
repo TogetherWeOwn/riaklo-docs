@@ -6,6 +6,7 @@ export interface WorkerEnv {
   DOCS_ORIGIN?: string;
   CORE_ISSUER?: string;
   CORE_CLIENT_ID?: string;
+  CORE_AUTH?: Fetcher;
   DOCS_COOKIE_KEY?: string;
   CF_WEB_ANALYTICS_TOKEN?: string;
   GIT_SHA?: string;

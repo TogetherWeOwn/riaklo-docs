@@ -1,7 +1,7 @@
 import {
   Configuration, None, buildAuthorizationUrl, calculatePKCECodeChallenge,
   randomNonce, randomPKCECodeVerifier, randomState, authorizationCodeGrant,
-  enableNonRepudiationChecks, fetchUserInfo, ResponseBodyError, WWWAuthenticateChallengeError
+  enableNonRepudiationChecks, fetchUserInfo, customFetch, ResponseBodyError, WWWAuthenticateChallengeError
 } from 'openid-client';
 import { base64url, EncryptJWT, jwtDecrypt } from 'jose';
 import type { RequestEvent } from '@sveltejs/kit';
@@ -14,7 +14,8 @@ const cookieOptions = { path: '/', httpOnly: true, secure: true, sameSite: 'lax'
 function core(event: RequestEvent) {
   const issuer = event.platform?.env.CORE_ISSUER;
   const client = event.platform?.env.CORE_CLIENT_ID;
-  if (!issuer || !/^https:\/\/[a-z\d.-]+\.workers\.dev$/.test(issuer) || !client) {
+  const binding = event.platform?.env.CORE_AUTH;
+  if (!binding || !issuer || !/^https:\/\/[a-z\d.-]+\.workers\.dev$/.test(issuer) || !client) {
     failRequest(event, 503, 'Sign-in is temporarily unavailable.');
   }
   // The core issuer exposes these endpoints in its OIDC discovery document.
@@ -26,6 +27,10 @@ function core(event: RequestEvent) {
     userinfo_endpoint: issuer + '/userinfo',
     authorization_response_iss_parameter_supported: true
   }, client, { id_token_signed_response_alg: 'ES256' }, None());
+  config[customFetch] = (url, { body, ...options }) => binding.fetch(url, {
+    ...options,
+    body: body instanceof Uint8Array ? new Uint8Array(body).buffer : body
+  });
   enableNonRepudiationChecks(config);
   return config;
 }
