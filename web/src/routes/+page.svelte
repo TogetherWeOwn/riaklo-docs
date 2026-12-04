@@ -3,6 +3,7 @@
 
   let { data, form }: PageProps = $props();
   const savedDocument = $derived(data.document || null);
+  let edited = $state(false);
 </script>
 
 <svelte:head><title>{data.appName}</title></svelte:head>
@@ -18,12 +19,13 @@
     <form method="POST" action="/?/save" aria-label="Document editor">
       <label for="document">Document text</label>
       <textarea id="document" name="body" rows="16" spellcheck="true" readonly={!data.signedIn}
-        value={form?.body ?? savedDocument?.body ?? ''}></textarea>
+        value={form?.body ?? savedDocument?.body ?? ''}
+        oninput={(event) => edited = event.currentTarget.value !== (savedDocument?.body ?? '')}></textarea>
       <input type="hidden" name="revision" value={form?.revision ?? savedDocument?.revision ?? ''} />
       {#if form?.message}
         <p role="alert">{form.message} Request ID <code>{form.requestId}</code></p>
-      {:else if savedDocument}
-        <p role="status">Saved</p>
+      {:else}
+        <p role="status">{edited ? 'Unsaved changes' : savedDocument ? 'Saved' : ''}</p>
       {/if}
       {#if data.signedIn}
         <div class="actions">

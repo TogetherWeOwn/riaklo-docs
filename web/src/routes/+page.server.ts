@@ -38,6 +38,9 @@ export const actions: Actions = {
     if (response.status === 409) {
       return fail(409, { ...draft, message: 'A newer revision exists. Copy your draft, then reopen the saved document.' });
     }
+    if (response.status === 400) {
+      return fail(400, { ...draft, message: 'Reopen the saved document and submit UTF-8 text up to 128 KiB.' });
+    }
     if (!response.ok) return fail(503, { ...draft, message: 'Save could not be confirmed. Try again.' });
     redirect(303, '/');
   }

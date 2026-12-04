@@ -1,6 +1,6 @@
 # Isolated test site
 
-Use lane key `docsmvp` for the first proof. Later lanes use a hyphen-free `docs`-prefixed row slug so the hourly sweep touches only this repository's resources. Keep all routes empty. The web and core issuer Workers use workers.dev. The document API uses a private service binding. Give the app and issuer separate D1 databases.
+Use lane key `docsmvp` for the first proof. Later lanes use a hyphen-free `docs`-prefixed row slug so the hourly sweep touches only this repository's resources. Keep all routes empty. The web and core issuer Workers use workers.dev. The document API trusts the subject supplied by its private web service binding. Keep its public ingress off and restrict access to that binding. Revisit binding-level authentication before enabling any other caller. Give the app and issuer separate D1 databases.
 
 Build the Rust API with `worker-build --release -- --locked` in `workers/api`. Build the web bundle with `npm ci` and `npm run build` in `web`. Use the deployment version of core OIDC on the lane's synthetic issuer and register the web Worker as a public client with its exact `/auth/callback` redirect URI. Apply the issuer's own migrations. Apply `workers/api/migrations` to the app database.
 

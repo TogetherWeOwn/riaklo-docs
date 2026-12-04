@@ -16,7 +16,7 @@ export function preview(event: RequestEvent) {
   const env = event.platform?.env;
   return env?.DOCS_TEST_ENABLED === 'true'
     && env.DOCS_ORIGIN === event.url.origin
-    && /^ts-riaklo-docs[a-z\d]*-web\.[a-z\d-]+\.workers\.dev$/.test(event.url.hostname);
+    && /^ts-[a-z\d-]+-web\.[a-z\d-]+\.workers\.dev$/.test(event.url.hostname);
 }
 
 export function failRequest(event: RequestEvent, status: number, message: string): never {
