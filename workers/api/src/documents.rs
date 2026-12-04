@@ -55,7 +55,7 @@ impl Workspace {
         )
         .map_err(|_| Error::from("Storage configuration invalid"))?;
         Ok(Self {
-            prefix: format!("lanes/{lane}/documents/{owner}"),
+            prefix: format!("lanes/{lane}/docs/{owner}"),
             owner,
             db: env.d1("DOCUMENTS_DB")?,
             bucket: env.var("KOFRA_BUCKET")?.to_string(),
