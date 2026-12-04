@@ -1,0 +1,24 @@
+import { error, type RequestEvent } from '@sveltejs/kit';
+
+export interface WorkerEnv {
+  APP_NAME?: string;
+  DOCS_TEST_ENABLED?: string;
+  DOCS_ORIGIN?: string;
+  CORE_ISSUER?: string;
+  CORE_CLIENT_ID?: string;
+  DOCS_COOKIE_KEY?: string;
+  CF_WEB_ANALYTICS_TOKEN?: string;
+  GIT_SHA?: string;
+  DOCUMENTS?: Fetcher;
+}
+
+export function preview(event: RequestEvent) {
+  const env = event.platform?.env;
+  return env?.DOCS_TEST_ENABLED === 'true'
+    && env.DOCS_ORIGIN === event.url.origin
+    && /^ts-riaklo-docs[a-z\d]*-web\.[a-z\d-]+\.workers\.dev$/.test(event.url.hostname);
+}
+
+export function failRequest(event: RequestEvent, status: number, message: string): never {
+  error(status, { message, requestId: event.locals.requestId });
+}
