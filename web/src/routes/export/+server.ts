@@ -1,20 +1,30 @@
 import { documentMember } from '$lib/server/account';
-import { readDocument } from '$lib/server/document';
+import { documentRequest } from '$lib/server/document';
 import { failRequest, preview } from '$lib/server/platform';
 import type { RequestHandler } from './$types';
+
+const contentTypes = {
+  md: 'text/markdown',
+  html: 'text/html',
+  txt: 'text/plain'
+};
 
 export const GET: RequestHandler = async (event) => {
   if (!preview(event)) failRequest(event, 404, 'Page unavailable.');
   const member = await documentMember(event);
   if (!member) failRequest(event, 401, 'Sign in before exporting.');
   if (!member.canExport) failRequest(event, 403, 'You do not have access to this document.');
-  const markdown = event.url.searchParams.get('format') === 'md';
-  const document = await readDocument(event, member.subject);
-  if (!document) failRequest(event, 404, 'Document unavailable.');
-  return new Response(document.body, {
+  const format = event.url.searchParams.get('format') ?? 'txt';
+  if (format !== 'md' && format !== 'html' && format !== 'txt') {
+    failRequest(event, 400, 'Choose a supported export format.');
+  }
+  const response = await documentRequest(event, member.subject, { download: format });
+  if (response.status === 404) failRequest(event, 404, 'Document unavailable.');
+  if (!response.ok) failRequest(event, 503, 'Could not export the saved document. Try again.');
+  return new Response(response.body, {
     headers: {
-      'content-type': markdown ? 'text/markdown; charset=utf-8' : 'text/plain; charset=utf-8',
-      'content-disposition': markdown ? 'attachment; filename="document.md"' : 'attachment; filename="document.txt"'
+      'content-type': contentTypes[format] + '; charset=utf-8',
+      'content-disposition': `attachment; filename="document.${format}"`
     }
   });
 };

@@ -4,6 +4,7 @@
   let { data, form }: PageProps = $props();
   const savedDocument = $derived(data.document || null);
   let edited = $state(false);
+  const exportLink = $derived(savedDocument ? `&document=${savedDocument.id}` : '');
 </script>
 
 <svelte:head><title>{data.appName}</title></svelte:head>
@@ -17,7 +18,7 @@
   {/if}
   {#if data.signedIn || form?.message}
     <form method="POST" action={savedDocument ? `/?/save&document=${savedDocument.id}` : '/?/save'} aria-labelledby="editor-heading">
-      <label for="document">Document text</label>
+      <label for="document">Document Markdown</label>
       <textarea id="document" name="body" rows="16" spellcheck="true" readonly={!data.canEdit}
         value={form?.body ?? savedDocument?.body ?? ''}
         oninput={(event) => edited = event.currentTarget.value !== (savedDocument?.body ?? '')}></textarea>
@@ -30,11 +31,24 @@
       <div class="actions">
         {#if data.canEdit}<button type="submit">{savedDocument ? 'Save changes' : 'Create document'}</button>{/if}
         {#if data.canExport && (savedDocument || form?.message)}
-          <a href={savedDocument ? `/export?document=${savedDocument.id}` : '/export'} download>Export text</a>
-          <a href={savedDocument ? `/export?format=md&document=${savedDocument.id}` : '/export?format=md'} download>Export Markdown</a>
+          <a href={`/export?format=txt${exportLink}`} download>Export text</a>
+          <a href={`/export?format=md${exportLink}`} download>Export Markdown</a>
+          <a href={`/export?format=html${exportLink}`} download>Export HTML</a>
         {/if}
         {#if form?.message && data.canEdit}<a href="/">Reopen saved document</a>{/if}
       </div>
+    </form>
+  {/if}
+  {#if data.canEdit}
+    <form method="POST" enctype="multipart/form-data"
+      action={savedDocument ? `/?/import&document=${savedDocument.id}` : '/?/import'}>
+      <label for="import-file">Markdown or HTML file (up to 1 MB)</label>
+      <input id="import-file" name="file" type="file" accept=".md,.markdown,.htm,.html" required />
+      <input type="hidden" name="revision" value={savedDocument?.revision ?? ''} />
+      <button type="submit" disabled={edited || !!form?.message}>
+        {savedDocument ? 'Replace with imported file' : 'Import document'}
+      </button>
+      {#if edited || form?.message}<p>Save your changes or reopen the saved document before importing.</p>{/if}
     </form>
   {/if}
   {#if data.signedIn}

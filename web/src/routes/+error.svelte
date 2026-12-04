@@ -8,7 +8,7 @@
 <p>{page.error?.message}</p>
 <p>Request ID <code data-request-id>{page.error?.requestId}</code></p>
 {#if page.error?.canExport}
-  <p><a href="/export" download>Export text</a> <a href="/export?format=md" download>Export Markdown</a></p>
+  <p><a href="/export" download>Export text</a> <a href="/export?format=md" download>Export Markdown</a> <a href="/export?format=html" download>Export HTML</a></p>
   <form method="POST" action="/auth/signout"><button>Sign out</button></form>
 {:else}
   <a href="/">Return to the editor</a>
