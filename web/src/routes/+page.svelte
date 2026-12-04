@@ -1,0 +1,66 @@
+<script lang="ts">
+  import type { PageProps } from './$types';
+
+  let { data, form }: PageProps = $props();
+  const savedDocument = $derived(data.document || null);
+  let edited = $state(false);
+</script>
+
+<svelte:head><title>{data.appName}</title></svelte:head>
+
+<h1>Your document</h1>
+{#if !data.enabled}
+  <p>The editor is currently unavailable.</p>
+{:else}
+  {#if !data.signedIn}
+    <form method="POST" action="/auth/start"><button>Sign in</button></form>
+  {/if}
+  {#if data.signedIn || form?.message}
+    <form method="POST" action="/?/save" aria-label="Document editor">
+      <label for="document">Document text</label>
+      <textarea id="document" name="body" rows="16" spellcheck="true" readonly={!data.signedIn}
+        value={form?.body ?? savedDocument?.body ?? ''}
+        oninput={(event) => edited = event.currentTarget.value !== (savedDocument?.body ?? '')}></textarea>
+      <input type="hidden" name="revision" value={form?.revision ?? savedDocument?.revision ?? ''} />
+      {#if form?.message}
+        <p role="alert">{form.message} Request ID <code>{form.requestId}</code></p>
+      {:else}
+        <p role="status">{edited ? 'Unsaved changes' : savedDocument ? 'Saved' : ''}</p>
+      {/if}
+      {#if data.signedIn}
+        <div class="actions">
+          <button type="submit">{savedDocument ? 'Save changes' : 'Create document'}</button>
+          {#if savedDocument}
+            <a href="/export" download>Export text</a>
+            <a href="/export?format=md" download>Export Markdown</a>
+          {/if}
+          {#if form?.message}<a href="/">Reopen saved document</a>{/if}
+        </div>
+      {/if}
+    </form>
+  {/if}
+  {#if data.signedIn}
+    <form method="POST" action="/auth/signout"><button>Sign out</button></form>
+  {/if}
+{/if}
+
+<style>
+  textarea {
+    display: block;
+    box-sizing: border-box;
+    inline-size: 100%;
+    padding: var(--suite-space-2);
+    resize: vertical;
+    font: inherit;
+    color: inherit;
+    background: var(--suite-color-surface);
+    border: 1px solid currentColor;
+    border-radius: 0.35rem;
+  }
+
+  label { display: block; margin-block-end: 0.25rem; }
+  button { font: inherit; padding-inline: var(--suite-space-2); cursor: pointer; }
+  button, .actions a { min-block-size: 3rem; }
+  .actions a { display: inline-flex; align-items: center; }
+  .actions { display: flex; flex-wrap: wrap; gap: var(--suite-space-2); margin-block: var(--suite-space-2); }
+</style>

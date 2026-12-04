@@ -1,0 +1,5 @@
+CREATE TABLE documents (
+    owner TEXT PRIMARY KEY NOT NULL,
+    revision TEXT NOT NULL,
+    saved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+) STRICT;
