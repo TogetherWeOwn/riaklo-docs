@@ -1,4 +1,7 @@
-use document_editor::portable::{import_html, import_markdown, Download, MAX_DOCUMENT_BYTES};
+use document_editor::portable::{
+    check_markdown_depth, import_html, import_markdown, ConversionError, Download,
+    MAX_DOCUMENT_BYTES,
+};
 use kofra_s3::{Client, Credentials, WorkersTransport};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -165,10 +168,10 @@ async fn route(mut req: Request, env: &Env) -> Result<Response> {
                     let Some(format) = Download::from_extension(&extension) else {
                         return Response::error("Unsupported export format.", 400);
                     };
-                    let output = format
-                        .render(&body)
-                        .map_err(|_| Error::from("Document export failed"))?;
-                    Response::ok(output)
+                    match format.render(&body) {
+                        Ok(output) => Response::ok(output),
+                        Err(error) => conversion_failure(error),
+                    }
                 }
                 None => Response::from_json(&Document { id, revision, body }),
             }
@@ -193,16 +196,18 @@ async fn route(mut req: Request, env: &Env) -> Result<Response> {
                 return Response::error("Document exceeds the text limit.", 413);
             }
             let format = req.headers().get("x-document-import")?;
-            let body = match format.as_deref() {
-                None => bytes,
-                Some("md") => import_markdown(source)
-                    .map_err(|_| Error::from("Markdown import failed"))?
-                    .into_owned()
-                    .into_bytes(),
-                Some("html") => import_html(source)
-                    .map_err(|_| Error::from("HTML import failed"))?
-                    .into_bytes(),
+            let converted = match format.as_deref() {
+                None => match check_markdown_depth(source) {
+                    Ok(()) => Ok(bytes),
+                    Err(error) => Err(error),
+                },
+                Some("md") => import_markdown(source).map(|value| value.into_owned().into_bytes()),
+                Some("html") => import_html(source).map(String::into_bytes),
                 Some(_) => return Response::error("Unsupported import format.", 400),
+            };
+            let body = match converted {
+                Ok(body) => body,
+                Err(error) => return conversion_failure(error),
             };
             if body.len() > MAX_DOCUMENT_BYTES {
                 return Response::error("Imported Markdown exceeds the text limit.", 413);
@@ -210,6 +215,13 @@ async fn route(mut req: Request, env: &Env) -> Result<Response> {
             workspace.save(env, head, body).await
         }
         _ => Response::error("Method not allowed.", 405),
+    }
+}
+
+fn conversion_failure(error: ConversionError) -> Result<Response> {
+    match error {
+        ConversionError::TooDeep => Response::error("Document has too many nested blocks.", 422),
+        ConversionError::InvalidHtml => Response::error("Invalid document HTML.", 400),
     }
 }
 

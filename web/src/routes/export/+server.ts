@@ -20,6 +20,7 @@ export const GET: RequestHandler = async (event) => {
   }
   const response = await documentRequest(event, member.subject, { download: format });
   if (response.status === 404) failRequest(event, 404, 'Document unavailable.');
+  if (response.status === 422) failRequest(event, 422, 'The document has too many nested blocks to export.');
   if (!response.ok) failRequest(event, 503, 'Could not export the saved document. Try again.');
   return new Response(response.body, {
     headers: {

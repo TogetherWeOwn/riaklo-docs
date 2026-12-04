@@ -1,4 +1,6 @@
-use document_editor::portable::{import_html, import_markdown, Download, MAX_DOCUMENT_BYTES};
+use document_editor::portable::{
+    import_html, import_markdown, ConversionError, Download, MAX_DOCUMENT_BYTES,
+};
 use std::time::{Duration, Instant};
 
 const MARKDOWN: &str = "# Field notes\n\n**Café** and [a link](https://example.test/).\n\n> A quote\n\n4. First\n5. Second\n\n```\n<sample>\n```\n";
@@ -36,7 +38,6 @@ fn active_html_is_removed_on_import_and_on_download() {
     let markdown = import_html(source).unwrap();
     let direct = format!("{source}\n\n[Another label][ref]\n\n[ref]: javascript:ignored\n");
     for candidate in [&*markdown, &*direct] {
-        let cleaned = Download::Markdown.render(candidate).unwrap();
         let html = Download::Html.render(candidate).unwrap();
         for unsafe_value in [
             "<script",
@@ -46,7 +47,6 @@ fn active_html_is_removed_on_import_and_on_download() {
             "onclick=",
             "javascript:",
         ] {
-            assert!(!cleaned.contains(unsafe_value), "{cleaned}");
             assert!(!html.contains(unsafe_value), "{html}");
         }
         assert!(html.contains("<h2>Keep &amp; preserve</h2>"));
@@ -56,14 +56,56 @@ fn active_html_is_removed_on_import_and_on_download() {
         assert!(!html.contains("<b onfocus"));
     }
 
+    let escaped = import_markdown(&direct).unwrap();
+    assert_eq!(escaped, Download::Markdown.render(&direct).unwrap());
+    assert_eq!(escaped, import_markdown(&escaped).unwrap());
+    assert!(!escaped.contains("<script") && !escaped.contains("onclick="));
+    let rendered = Download::Html.render(&escaped).unwrap();
+    assert!(!rendered.contains("<script") && !rendered.contains("<a href=\"javascript:"));
+}
+
+#[test]
+fn legacy_literal_content_and_safe_markdown_survive_download() {
+    let source = "Replace <name> with your name.\nCost: 3 * 4 * 5\n1) first\n";
     assert_eq!(
-        import_markdown(&direct).unwrap(),
-        Download::Markdown.render(&direct).unwrap()
+        Download::Markdown.render(source).unwrap(),
+        source.replace("<name>", "&lt;name&gt;")
     );
+    let text = Download::Text.render(source).unwrap();
+    assert!(text.contains("Replace <name> with your name.\nCost: 3 * 4 * 5"));
+    assert!(text.ends_with("1. first\n"));
+
+    let image =
+        "Setext heading\n==============\n\n![description](https://example.test/image.png)\n";
+    assert_eq!(Download::Markdown.render(image).unwrap(), image);
+    assert!(Download::Text
+        .render(image)
+        .unwrap()
+        .ends_with("description\n"));
+}
+
+#[test]
+fn over_nested_documents_return_conversion_errors() {
+    let nested_markdown = format!("{} text", ">".repeat(256));
+    for format in [Download::Markdown, Download::Html, Download::Text] {
+        assert_eq!(
+            format.render(&nested_markdown),
+            Err(ConversionError::TooDeep)
+        );
+    }
     assert_eq!(
-        import_markdown("Visible\n\n[unused]: javascript:ignored").unwrap(),
-        "Visible"
+        import_markdown(&nested_markdown),
+        Err(ConversionError::TooDeep)
     );
+
+    let nested_html = "<b><i><em><strong>x".repeat(128);
+    assert_eq!(import_html(&nested_html), Err(ConversionError::TooDeep));
+    assert!(import_html(&format!(
+        "{}text{}",
+        "<blockquote>".repeat(60),
+        "</blockquote>".repeat(60)
+    ))
+    .is_ok());
 }
 
 #[test]

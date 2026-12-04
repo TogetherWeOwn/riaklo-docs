@@ -240,6 +240,24 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     await call(importPath, owner, 303, upload('round-trip.html', html, await revision()));
     assert.equal((await call(downloads[1], owner, 200)).text, html);
     await call('/export?format=unknown', owner, 400);
+    const importRevision = await revision();
+    const beforeNested = storageRequests;
+    const nestedMarkdown = '>'.repeat(256) + ' text';
+    const nestedHtml = '<b><i><em><strong>x'.repeat(128);
+    await call(importPath, owner, 422, upload('nested.md', nestedMarkdown, importRevision));
+    await call(importPath, owner, 422, upload('nested.html', nestedHtml, importRevision));
+    const nestedSave = await call(save, owner, 422, { body: nestedMarkdown, revision: importRevision });
+    assert.match(nestedSave.text, /too many nested blocks/);
+    assert.equal(storageRequests, beforeNested + 1, 'Only the failed save’s editor reload may read a body');
+    assert.equal(await revision(), importRevision);
+    assert.equal((await call(downloads[1], owner, 200)).text, html);
+
+    const legacy = 'Replace <name> with your name.\nSet this **aside**.\n';
+    documents.set(`/fixture/lanes/docsperm/docs/${ownerKey}/${importRevision}`, legacy);
+    assert.equal((await call(download, owner, 200)).text, legacy.replace('<name>', '&lt;name&gt;'));
+    assert.equal((await call(downloads[2], owner, 200)).text, 'Replace <name> with your name.\nSet this aside.\n');
+    documents.set(`/fixture/lanes/docsperm/docs/${ownerKey}/${importRevision}`, nestedMarkdown);
+    for (const route of downloads) await call(route, owner, 422);
     const megabyte = '# Large fixture\n\n'.padEnd(1_000_000, 'x');
     await call(importPath, owner, 303, upload('large.md', megabyte, await revision()));
     assert.equal((await call(download, owner, 200)).text, megabyte);

@@ -43,7 +43,8 @@
     <form method="POST" enctype="multipart/form-data"
       action={savedDocument ? `/?/import&document=${savedDocument.id}` : '/?/import'}>
       <label for="import-file">Markdown or HTML file (up to 1 MB)</label>
-      <input id="import-file" name="file" type="file" accept=".md,.markdown,.htm,.html" required />
+      <input id="import-file" name="file" type="file" aria-describedby="import-format-help" accept=".md,.markdown,.htm,.html" required />
+      <p id="import-format-help">HTML imports keep text, links, lists, and basic formatting. Markdown imports display raw HTML as text.</p>
       <input type="hidden" name="revision" value={savedDocument?.revision ?? ''} />
       <button type="submit" disabled={edited || !!form?.message}>
         {savedDocument ? 'Replace with imported file' : 'Import document'}

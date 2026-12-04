@@ -1,6 +1,6 @@
 //! Conversions for the editable Markdown source and portable downloads.
 
-use std::{borrow::Cow, io, sync::LazyLock};
+use std::{borrow::Cow, fmt::Write, ops::Range, sync::LazyLock};
 
 use ammonia::Builder;
 use htmd::{options::Options, HtmlToMarkdownBuilder};
@@ -8,6 +8,7 @@ use pulldown_cmark::{html, Event, Parser, Tag, TagEnd};
 use url::Url;
 
 pub const MAX_DOCUMENT_BYTES: usize = 1_000_000;
+const MAX_NESTING: usize = 100;
 
 const LINK_SCHEMES: [&str; 3] = ["http", "https", "mailto"];
 
@@ -66,6 +67,29 @@ static SANITIZER: LazyLock<Builder<'static>> = LazyLock::new(|| {
 static RELATIVE_LINK_BASE: LazyLock<Url> =
     LazyLock::new(|| Url::parse("https://example.invalid/").expect("fixed URL"));
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ConversionError {
+    TooDeep,
+    InvalidHtml,
+}
+
+#[derive(Default)]
+struct Depth(usize);
+
+impl Depth {
+    fn track(&mut self, event: &Event<'_>) -> Result<(), ConversionError> {
+        match event {
+            Event::Start(_) => self.0 += 1,
+            Event::End(_) => self.0 -= 1,
+            _ => {}
+        }
+        if self.0 > MAX_NESTING {
+            return Err(ConversionError::TooDeep);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum Download {
     Markdown,
@@ -83,7 +107,7 @@ impl Download {
         }
     }
 
-    pub fn render(self, markdown: &str) -> io::Result<Cow<'_, str>> {
+    pub fn render(self, markdown: &str) -> Result<Cow<'_, str>, ConversionError> {
         match self {
             Self::Markdown => import_markdown(markdown),
             Self::Html => {
@@ -92,55 +116,125 @@ impl Download {
                      <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; base-uri 'none'; form-action 'none'\">\
                      <title>Document</title></head><body>\n",
                 );
-                page.push_str(&render_html(markdown));
+                page.push_str(&render_html(markdown)?);
                 page.push_str("</body></html>\n");
                 Ok(page.into())
             }
-            Self::Text => Ok(render_text(&import_markdown(markdown)?).into()),
+            Self::Text => Ok(render_text(markdown)?.into()),
         }
     }
 }
 
-pub fn import_html(source: &str) -> io::Result<String> {
-    markdown_from_html(&SANITIZER.clean(source).to_string())
-}
-
-pub fn import_markdown(source: &str) -> io::Result<Cow<'_, str>> {
-    let mut parser = Parser::new(source);
-    if parser
-        .reference_definitions()
-        .iter()
-        .any(|(_, link)| !safe_link(&link.dest))
-        || parser.any(|event| !safe_event(&event))
-    {
-        Ok(markdown_from_html(&render_html(source))?.into())
-    } else {
-        Ok(Cow::Borrowed(source))
-    }
-}
-
-fn markdown_from_html(html: &str) -> io::Result<String> {
-    HtmlToMarkdownBuilder::new()
+pub fn import_html(source: &str) -> Result<String, ConversionError> {
+    let html = SANITIZER.clean(source).to_string();
+    let converter = HtmlToMarkdownBuilder::new()
         .options(Options {
             bare_pre_as_code_block: true,
             preformatted_code: true,
             ..Options::default()
         })
-        .build()
-        .convert(html)
+        .build();
+    let tree = converter
+        .html_to_tree(&html)
+        .map_err(|_| ConversionError::InvalidHtml)?;
+    // Inspect the same parsed tree the recursive converter will walk, including
+    // nesting introduced by HTML parsing of malformed input.
+    let mut pending = vec![(tree.root(), 0)];
+    while let Some((node, depth)) = pending.pop() {
+        if depth > MAX_NESTING {
+            return Err(ConversionError::TooDeep);
+        }
+        if let Some(sibling) = node.next_sibling() {
+            pending.push((sibling, depth));
+        }
+        if let Some(child) = node.first_child() {
+            pending.push((child, depth + 1));
+        }
+    }
+    let markdown = converter
+        .convert(&tree)
+        .map_err(|_| ConversionError::InvalidHtml)?;
+    check_markdown_depth(&markdown)?;
+    Ok(markdown)
 }
 
-fn render_html(source: &str) -> String {
+pub fn check_markdown_depth(source: &str) -> Result<(), ConversionError> {
+    let mut depth = Depth::default();
+    for event in Parser::new(source) {
+        depth.track(&event)?;
+    }
+    Ok(())
+}
+
+pub fn import_markdown(source: &str) -> Result<Cow<'_, str>, ConversionError> {
+    let parser = Parser::new(source);
+    let mut literal: Vec<Range<usize>> = parser
+        .reference_definitions()
+        .iter()
+        .filter(|(_, link)| !safe_link(&link.dest))
+        .map(|(_, link)| link.span.clone())
+        .collect();
+    let mut depth = Depth::default();
+    for (event, range) in parser.into_offset_iter() {
+        depth.track(&event)?;
+        match event {
+            Event::Html(_) | Event::InlineHtml(_) => literal.push(range),
+            Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. })
+                if !safe_link(&dest_url) =>
+            {
+                literal.push(range)
+            }
+            _ => {}
+        }
+    }
+    if literal.is_empty() {
+        return Ok(Cow::Borrowed(source));
+    }
+
+    // Only escape the original syntax that could render as active markup.
+    // Leave the surrounding source, spacing and safe images intact.
+    literal.sort_unstable_by_key(|range| range.start);
+    let mut output = String::with_capacity(source.len());
+    let mut cursor = 0;
+    for range in literal {
+        if range.start > cursor {
+            output.push_str(&source[cursor..range.start]);
+        }
+        if range.end > cursor {
+            for character in source[cursor.max(range.start)..range.end].chars() {
+                match character {
+                    '<' => output.push_str("&lt;"),
+                    '>' => output.push_str("&gt;"),
+                    c if c.is_ascii_punctuation() => {
+                        let _ = write!(output, "&#{};", c as u32);
+                    }
+                    c => output.push(c),
+                }
+            }
+            cursor = range.end;
+        }
+    }
+    output.push_str(&source[cursor..]);
+    Ok(output.into())
+}
+
+fn render_html(source: &str) -> Result<String, ConversionError> {
     let mut output = String::new();
     let mut safe = true;
+    let mut depth = Depth::default();
     html::push_html(
         &mut output,
-        Parser::new(source).inspect(|event| safe &= safe_event(event)),
+        Parser::new(source)
+            .take_while(|event| depth.track(event).is_ok())
+            .inspect(|event| safe &= safe_event(event)),
     );
+    if depth.0 > MAX_NESTING {
+        return Err(ConversionError::TooDeep);
+    }
     if safe {
-        output
+        Ok(output)
     } else {
-        SANITIZER.clean(&output).to_string()
+        Ok(SANITIZER.clean(&output).to_string())
     }
 }
 
@@ -158,15 +252,15 @@ fn safe_link(destination: &str) -> bool {
         .is_ok_and(|url| LINK_SCHEMES.contains(&url.scheme()))
 }
 
-fn render_text(source: &str) -> String {
-    use std::fmt::Write as _;
-
+fn render_text(source: &str) -> Result<String, ConversionError> {
     let mut output = String::new();
     let mut breaks = 0;
     let mut lists = Vec::new();
+    let mut depth = Depth::default();
     for event in Parser::new(source) {
+        depth.track(&event)?;
         match event {
-            Event::Text(text) | Event::Code(text) => {
+            Event::Text(text) | Event::Code(text) | Event::Html(text) | Event::InlineHtml(text) => {
                 separate(&mut output, breaks);
                 output.push_str(&text);
                 breaks = 0;
@@ -200,7 +294,7 @@ fn render_text(source: &str) -> String {
     if source.ends_with('\n') && !output.is_empty() && !output.ends_with('\n') {
         output.push('\n');
     }
-    output
+    Ok(output)
 }
 
 fn separate(output: &mut String, breaks: usize) {

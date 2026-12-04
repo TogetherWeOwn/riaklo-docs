@@ -57,7 +57,9 @@ export const actions: Actions = {
     if (!validRevision(file.revision)) failRequest(event, 400, 'Reopen the saved document before importing.');
     const status = await submit(event, member.subject, file);
     if (status === 409) failRequest(event, 409, 'A newer revision exists. Reopen the saved document before importing.');
+    if (status === 400) failRequest(event, 400, 'The file could not be read as Markdown or HTML.');
     if (status === 413) failRequest(event, 413, 'The imported document exceeds the 1 MB limit.');
+    if (status === 422) failRequest(event, 422, 'The file has too many nested blocks. Simplify the document and try again.');
     if (status !== 200) failRequest(event, 503, 'Import could not be confirmed. Try again.');
     redirect(303, '/');
   },
@@ -82,6 +84,9 @@ export const actions: Actions = {
     const status = await submit(event, member.subject, draft);
     if (status === 409) {
       return fail(409, { ...draft, message: 'A newer revision exists. Copy your draft, then reopen the saved document.' });
+    }
+    if (status === 422) {
+      return fail(422, { ...draft, message: 'The document has too many nested blocks. Simplify the document and try again.' });
     }
     if (status === 400 || status === 413) {
       return fail(status, { ...draft, message: 'Reopen the saved document and submit UTF-8 text up to 1 MB.' });
