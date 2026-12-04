@@ -1,0 +1,197 @@
+import assert from 'node:assert/strict';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { readFile, readdir } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { test } from 'node:test';
+import { EncryptJWT } from 'jose';
+import { convertV4MiniflareOptions, Miniflare, Response } from 'miniflare';
+
+const origin = 'https://ts-riaklo-docsperm-web.example.workers.dev';
+const issuer = 'https://ts-riaklo-docsperm-core.example.workers.dev';
+const storageOrigin = 'https://storage.example.test';
+const cookieName = '__Host-document-session';
+const dir = resolve(process.env.DOCS_WEB_BUNDLE);
+const api = resolve('../workers/api/build');
+
+test('document permission matrix on built Workers with D1 and fake body storage', async () => {
+  const key = randomBytes(32);
+  const documents = new Map();
+  const members = new Map([
+    ['owner', { apps: ['docs'], export_apps: ['docs'] }],
+    ['other', { apps: ['docs'], export_apps: ['docs'] }],
+    ['unentitled', { apps: ['drive'], export_apps: ['drive'] }]
+  ]);
+  const errorPage = (await readdir(dir)).find(name => name.endsWith('-error.html'));
+  let storageRequests = 0;
+  let billingDown = false;
+  const mf = new Miniflare(convertV4MiniflareOptions({
+    workers: [
+      {
+        name: 'web',
+        modulesRoot: dir,
+        modules: [
+          { type: 'ESModule', path: resolve(dir, 'worker.js') },
+          { type: 'Text', path: resolve(dir, errorPage) }
+        ],
+        compatibilityDate: '2026-12-04',
+        compatibilityFlags: ['enable_ctx_exports'],
+        bindings: {
+          DOCS_TEST_ENABLED: 'true', DOCS_ORIGIN: origin, CORE_ISSUER: issuer,
+          CORE_CLIENT_ID: 'matrix', DOCS_COOKIE_KEY: key.toString('base64url')
+        },
+        serviceBindings: {
+          ASSETS: () => new Response(null, { status: 404 }),
+          DOCUMENTS: 'api',
+          CORE_AUTH: request => {
+            const url = new URL(request.url);
+            assert.equal(url.origin, issuer);
+            assert.equal(request.method, 'GET');
+            const subject = request.headers.get('authorization')?.replace(/^Bearer /, '');
+            const grant = members.get(subject);
+            if (!grant) return new Response(null, { status: 401 });
+            const account_id = `fixture-${subject}`;
+            if (url.pathname === '/api/v1/account-session') {
+              return Response.json({ sub: subject, account_id, delete_after: grant.delete_after ?? null });
+            }
+            assert.equal(url.pathname, '/billing/v1/entitlements');
+            if (billingDown) return new Response(null, { status: 503 });
+            return Response.json({ apps: grant.apps, export_apps: grant.export_apps, account_id: grant.account_id ?? account_id });
+          }
+        }
+      },
+      {
+        name: 'api',
+        modulesRoot: api,
+        modules: [
+          { type: 'ESModule', path: resolve(api, 'index.js') },
+          { type: 'CompiledWasm', path: resolve(api, 'index_bg.wasm') }
+        ],
+        compatibilityDate: '2026-12-04',
+        bindings: {
+          DOCS_TEST_ENABLED: 'true', CORE_ISSUER: issuer, TEST_LANE: 'docsperm',
+          KOFRA_ENDPOINT: storageOrigin, KOFRA_REGION: 'test', KOFRA_BUCKET: 'fixture',
+          KOFRA_ACCESS_KEY_ID: 'fixture-id', KOFRA_SECRET_ACCESS_KEY: 'fixture-secret'
+        },
+        d1Databases: { DOCUMENTS_DB: 'docs-permission-matrix' },
+        outboundService: async request => {
+          const url = new URL(request.url);
+          assert.equal(url.origin, storageOrigin);
+          storageRequests += 1;
+          if (request.method === 'PUT') {
+            documents.set(url.pathname, await request.text());
+            return new Response(null, { status: 200 });
+          }
+          assert.equal(request.method, 'GET');
+          return documents.has(url.pathname)
+            ? new Response(documents.get(url.pathname))
+            : new Response(null, { status: 404 });
+        }
+      }
+    ]
+  }));
+
+  async function cookie(subject, token = subject) {
+    const value = await new EncryptJWT({ subject, token })
+      .setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
+      .setAudience(cookieName)
+      .setExpirationTime('5m')
+      .encrypt(key);
+    return `${cookieName}=${value}`;
+  }
+  async function call(path, cookieValue, status, form) {
+    const response = await mf.dispatchFetch(origin + path, {
+      method: form ? 'POST' : 'GET',
+      redirect: 'manual',
+      headers: {
+        accept: 'text/html',
+        ...(cookieValue && { cookie: cookieValue }),
+        // Public request headers must not impersonate the owner at the private binding.
+        'x-document-subject': 'owner',
+        ...(form && { origin, 'content-type': 'application/x-www-form-urlencoded' })
+      },
+      body: form && new URLSearchParams(form).toString()
+    });
+    let text = await response.text();
+    assert.equal(response.status, status, `Unexpected status on ${path}: ${text.slice(0, 400)}`);
+    assert.equal(response.headers.get('cache-control'), 'private, no-store');
+    if (status >= 400) {
+      const id = response.headers.get('x-request-id');
+      assert.match(id ?? '', /^[a-f\d-]{36}$/);
+      assert.ok(text.includes(id), 'Denial must show the request ID');
+      if (status !== 409) assert.ok(!text.includes('Confidential fixture'));
+      assert.equal(response.headers.get('content-disposition'), null);
+      text = text.replaceAll(id, 'REQUEST_ID').replace(/nonce="[^"]*"/g, 'nonce=""');
+    }
+    return { text, response };
+  }
+
+  try {
+    const db = await mf.getD1Database('DOCUMENTS_DB', 'api');
+    const migration = async name => {
+      const sql = await readFile(new URL(`../../workers/api/migrations/${name}`, import.meta.url), 'utf8');
+      await db.batch(sql.replace(/^--.*$/gm, '').split(';').filter(part => part.trim()).map(part => db.prepare(part)));
+    };
+    await migration('0001_documents.sql');
+    // Simulate a saved document from before document IDs were introduced.
+    const id = randomUUID();
+    const ownerKey = createHash('sha256').update(issuer).update('\0').update('owner').digest('hex');
+    await db.prepare('INSERT INTO documents (owner, revision) VALUES (?, ?)').bind(ownerKey, id).run();
+    documents.set(`/fixture/lanes/docsperm/docs/${ownerKey}/${id}`, 'Confidential fixture v1');
+    await migration('0002_document_ids.sql');
+
+    const owner = await cookie('owner');
+    const other = await cookie('other');
+    const unentitled = await cookie('unentitled');
+    const revoked = await cookie('revoked');
+    const mismatchedSession = await cookie('owner', 'other');
+    const document = `/?document=${id}`;
+    const save = `/?/save&document=${id}`;
+    const download = `/export?format=md&document=${id}`;
+    const draft = { body: 'Confidential fixture v2', revision: id };
+
+    assert.ok((await call(document, owner, 200)).text.includes('Confidential fixture v1'));
+    const saved = await call(save, owner, 303, draft);
+    assert.equal(saved.response.headers.get('location'), '/');
+    assert.ok((await call(document, owner, 200)).text.includes(draft.body));
+    for (const format of ['md', 'txt']) {
+      const result = await call(`/export?format=${format}&document=${id}`, owner, 200);
+      assert.equal(result.text, draft.body);
+      assert.equal(result.response.headers.get('content-disposition'), `attachment; filename="document.${format}"`);
+    }
+    await call(save, owner, 409, { ...draft, body: 'stale' });
+    await call('/?/save', other, 303, { body: 'Other owned document' });
+
+    const beforeDenials = storageRequests;
+    const absent = randomUUID();
+    for (const [path, form] of [[document], [save, { ...draft, body: 'foreign edit' }], [download]]) {
+      const crossMember = await call(path, other, 404, form);
+      const nonexistent = await call(path.replace(id, absent), other, 404, form);
+      assert.equal(crossMember.text, nonexistent.text, 'Foreign and missing IDs must look alike');
+      await call(path, null, 401, form);
+      await call(path, revoked, 401, form);
+      await call(path, unentitled, 403, form);
+      await call(path, mismatchedSession, 503, form);
+    }
+    billingDown = true;
+    await call(download, owner, 503);
+    billingDown = false;
+    members.get('owner').account_id = 'unrelated-account';
+    await call(document, owner, 503);
+    assert.equal(storageRequests, beforeDenials, 'Denials must not access body storage');
+    delete members.get('owner').account_id;
+
+    members.get('owner').apps = [];
+    await call(document, owner, 403);
+    await call(save, owner, 403, { ...draft, body: 'unentitled edit' });
+    assert.equal((await call(download, owner, 200)).text, draft.body);
+    members.get('owner').export_apps = [];
+    await call(download, owner, 403);
+    members.get('owner').apps = ['docs'];
+    members.get('owner').export_apps = ['docs'];
+    members.get('owner').delete_after = Math.floor(Date.now() / 1000) + 60;
+    await call(save, owner, 403, { ...draft, body: 'closing-account edit' });
+    assert.equal((await call(download, owner, 200)).text, draft.body);
+  } finally {
+    await mf.dispose();
+  }
+});

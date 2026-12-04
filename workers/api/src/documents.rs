@@ -8,11 +8,13 @@ const MAX_BODY_BYTES: usize = 128 * 1024;
 
 #[derive(Deserialize)]
 struct Head {
+    id: Uuid,
     revision: Uuid,
 }
 
 #[derive(Deserialize, Serialize)]
 struct Document {
+    id: Uuid,
     revision: Uuid,
     body: String,
 }
@@ -21,8 +23,6 @@ struct Workspace {
     owner: String,
     prefix: String,
     db: D1Database,
-    bucket: String,
-    storage: Client<WorkersTransport>,
 }
 
 impl Workspace {
@@ -42,24 +42,10 @@ impl Workspace {
         digest.update([0]);
         digest.update(subject.as_bytes());
         let owner = format!("{:x}", digest.finalize());
-        let credentials = Credentials::new(
-            &env.secret("KOFRA_ACCESS_KEY_ID")?.to_string(),
-            &env.secret("KOFRA_SECRET_ACCESS_KEY")?.to_string(),
-        )
-        .map_err(|_| Error::from("Storage credentials invalid"))?;
-        let storage = Client::new(
-            &env.var("KOFRA_ENDPOINT")?.to_string(),
-            &env.var("KOFRA_REGION")?.to_string(),
-            credentials,
-            WorkersTransport,
-        )
-        .map_err(|_| Error::from("Storage configuration invalid"))?;
         Ok(Self {
             prefix: format!("lanes/{lane}/docs/{owner}"),
             owner,
             db: env.d1("DOCUMENTS_DB")?,
-            bucket: env.var("KOFRA_BUCKET")?.to_string(),
-            storage,
         })
     }
 
@@ -67,32 +53,31 @@ impl Workspace {
         format!("{}/{revision}", self.prefix)
     }
 
-    async fn read(&self) -> Result<Response> {
-        let head = self
-            .db
-            .prepare("SELECT revision FROM documents WHERE owner = ?")
+    async fn head(&self) -> Result<Option<Head>> {
+        self.db
+            .prepare("SELECT id, revision FROM documents WHERE owner = ?")
             .bind(&[self.owner.clone().into()])?
-            .first::<Head>(None)
-            .await?;
-        let Some(Head { revision }) = head else {
-            return Response::from_json(&None::<Document>);
-        };
-        let object = self
-            .storage
-            .get(&self.bucket, &self.key(revision))
+            .first(None)
+            .await
+    }
+
+    async fn read(&self, env: &Env, head: Head) -> Result<Response> {
+        let Head { id, revision } = head;
+        let object = storage(env)?
+            .get(&env.var("KOFRA_BUCKET")?.to_string(), &self.key(revision))
             .await
             .map_err(|_| Error::from("Document body unavailable"))?;
         let body = String::from_utf8(object.body).map_err(|_| Error::from("Invalid text"))?;
-        Response::from_json(&Document { revision, body })
+        Response::from_json(&Document { id, revision, body })
     }
 
-    async fn save(&self, expected: Option<Uuid>, body: Vec<u8>) -> Result<Response> {
+    async fn save(&self, env: &Env, head: Option<Head>, body: Vec<u8>) -> Result<Response> {
         let revision = Uuid::new_v4();
         // Keep the previous object intact until (and after) the head changes.
         // Old and unpublished objects stay in the disposable test-lane prefix.
-        self.storage
+        storage(env)?
             .put(
-                &self.bucket,
+                &env.var("KOFRA_BUCKET")?.to_string(),
                 &self.key(revision),
                 body,
                 Some("text/plain; charset=utf-8"),
@@ -101,21 +86,36 @@ impl Workspace {
             .map_err(|_| Error::from("Document body write failed"))?;
 
         let revision = revision.to_string();
-        let write = match expected {
-            Some(expected) => self
+        let write = match head {
+            Some(head) => self
                 .db
-                .prepare("UPDATE documents SET revision = ?, saved_at = CURRENT_TIMESTAMP WHERE owner = ? AND revision = ?")
-                .bind(&[revision.clone().into(), self.owner.clone().into(), expected.to_string().into()])?,
+                .prepare("UPDATE documents SET revision = ?, saved_at = CURRENT_TIMESTAMP WHERE owner = ? AND id = ? AND revision = ?")
+                .bind(&[revision.clone().into(), self.owner.clone().into(), head.id.to_string().into(), head.revision.to_string().into()])?,
             None => self
                 .db
-                .prepare("INSERT INTO documents (revision, owner) VALUES (?, ?) ON CONFLICT(owner) DO NOTHING")
-                .bind(&[revision.clone().into(), self.owner.clone().into()])?,
+                .prepare("INSERT INTO documents (id, revision, owner) VALUES (?, ?, ?) ON CONFLICT(owner) DO NOTHING")
+                .bind(&[Uuid::new_v4().to_string().into(), revision.clone().into(), self.owner.clone().into()])?,
         };
         if write.run().await?.meta()?.and_then(|meta| meta.changes) != Some(1) {
             return Response::error("A newer revision exists.", 409);
         }
         Response::from_json(&HeadResponse { revision })
     }
+}
+
+fn storage(env: &Env) -> Result<Client<WorkersTransport>> {
+    let credentials = Credentials::new(
+        &env.secret("KOFRA_ACCESS_KEY_ID")?.to_string(),
+        &env.secret("KOFRA_SECRET_ACCESS_KEY")?.to_string(),
+    )
+    .map_err(|_| Error::from("Storage credentials invalid"))?;
+    Client::new(
+        &env.var("KOFRA_ENDPOINT")?.to_string(),
+        &env.var("KOFRA_REGION")?.to_string(),
+        credentials,
+        WorkersTransport,
+    )
+    .map_err(|_| Error::from("Storage configuration invalid"))
 }
 
 #[derive(Serialize)]
@@ -132,7 +132,7 @@ async fn route(mut req: Request, env: &Env) -> Result<Response> {
         return Response::error("Unavailable.", 404);
     }
     // This Worker has no public ingress. The web service binding sends the
-    // subject after checking the core session for every request.
+    // subject after checking the core session and entitlement for every request.
     let Some(subject) = req.headers().get("x-document-subject")? else {
         return Response::error("Sign in first.", 401);
     };
@@ -140,8 +140,23 @@ async fn route(mut req: Request, env: &Env) -> Result<Response> {
         return Response::error("Invalid session.", 401);
     }
     let workspace = Workspace::new(env, &subject)?;
+    let head = workspace.head().await?;
+    if let Some(target) = req.headers().get("x-document-id")? {
+        // Look up only the caller's row. Missing and foreign IDs share this
+        // response, and neither can reach body storage or change metadata.
+        if Uuid::parse_str(&target)
+            .ok()
+            .zip(head.as_ref())
+            .is_none_or(|(id, head)| head.id != id)
+        {
+            return Response::error("Document unavailable.", 404);
+        }
+    }
     match req.method() {
-        Method::Get => workspace.read().await,
+        Method::Get => match head {
+            Some(head) => workspace.read(env, head).await,
+            None => Response::from_json(&None::<Document>),
+        },
         Method::Put => {
             let expected = req.headers().get("if-match")?;
             let expected = match expected.as_deref() {
@@ -151,11 +166,14 @@ async fn route(mut req: Request, env: &Env) -> Result<Response> {
                     Err(_) => return Response::error("Invalid revision.", 400),
                 },
             };
+            if head.as_ref().map(|head| head.revision) != expected {
+                return Response::error("A newer revision exists.", 409);
+            }
             let body = req.bytes().await?;
             if body.len() > MAX_BODY_BYTES || std::str::from_utf8(&body).is_err() {
                 return Response::error("Document exceeds the text limit.", 400);
             }
-            workspace.save(expected, body).await
+            workspace.save(env, head, body).await
         }
         _ => Response::error("Method not allowed.", 405),
     }

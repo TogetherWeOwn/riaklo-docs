@@ -1,18 +1,27 @@
 import type { RequestEvent } from '@sveltejs/kit';
 import { failRequest } from './platform';
 
-export interface Document {
+export interface Draft {
   body: string;
   revision: string;
 }
 
-export async function documentRequest(event: RequestEvent, subject: string, save?: Document) {
+export interface Document extends Draft {
+  id: string;
+}
+
+export async function documentRequest(event: RequestEvent, subject: string, save?: Draft) {
   const binding = event.platform?.env.DOCUMENTS;
   if (!binding) failRequest(event, 503, 'The editor is temporarily unavailable.');
   const headers = new Headers({
     'x-document-subject': subject,
     'x-request-id': event.locals.requestId
   });
+  const targets = event.url.searchParams.getAll('document');
+  if (targets.length && (targets.length !== 1 || !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(targets[0]))) {
+    failRequest(event, 404, 'Document unavailable.');
+  }
+  if (targets.length) headers.set('x-document-id', targets[0]);
   if (save && save.revision) headers.set('if-match', save.revision);
   return binding.fetch('https://documents.internal/document', {
     headers, method: save ? 'PUT' : 'GET', body: save?.body
@@ -21,6 +30,7 @@ export async function documentRequest(event: RequestEvent, subject: string, save
 
 export async function readDocument(event: RequestEvent, subject: string) {
   const response = await documentRequest(event, subject);
+  if (response.status === 404) failRequest(event, 404, 'Document unavailable.');
   if (!response.ok) failRequest(event, 503, 'Could not open the saved document. Try again.');
   return await response.json() as Document | null;
 }
