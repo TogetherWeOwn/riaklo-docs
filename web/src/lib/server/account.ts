@@ -120,7 +120,7 @@ async function coreGet(event: RequestEvent, path: string, token: string) {
   }
 }
 
-export async function documentMember(event: RequestEvent, access: 'read' | 'write' | 'export') {
+export async function documentMember(event: RequestEvent) {
   const session = await unseal(event, sessionCookie);
   if (typeof session?.subject !== 'string' || typeof session.token !== 'string') return null;
 
@@ -149,13 +149,19 @@ export async function documentMember(event: RequestEvent, access: 'read' | 'writ
   const entitlements = await billing.json().catch(() => null) as {
     account_id?: unknown; apps?: unknown; export_apps?: unknown;
   } | null;
-  const apps = access === 'export' ? entitlements?.export_apps : entitlements?.apps;
-  if (entitlements?.account_id !== member.account_id || !Array.isArray(apps) ||
-      !apps.every(app => typeof app === 'string')) {
+  if (entitlements?.account_id !== member.account_id || !appList(entitlements.apps) ||
+      !appList(entitlements.export_apps)) {
     failRequest(event, 503, 'Could not verify document access. Try again.');
   }
-  if (!apps.includes('docs') || (access === 'write' && deadline !== null)) {
-    failRequest(event, 403, 'You do not have access to this document.');
-  }
-  return member.sub;
+  const canRead = entitlements.apps.includes('docs');
+  return {
+    subject: member.sub,
+    canRead,
+    canEdit: canRead && deadline === null,
+    canExport: entitlements.export_apps.includes('docs')
+  };
+}
+
+function appList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(app => typeof app === 'string');
 }

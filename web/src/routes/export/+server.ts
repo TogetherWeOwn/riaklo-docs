@@ -5,10 +5,11 @@ import type { RequestHandler } from './$types';
 
 export const GET: RequestHandler = async (event) => {
   if (!preview(event)) failRequest(event, 404, 'Page unavailable.');
-  const subject = await documentMember(event, 'export');
-  if (!subject) failRequest(event, 401, 'Sign in before exporting.');
+  const member = await documentMember(event);
+  if (!member) failRequest(event, 401, 'Sign in before exporting.');
+  if (!member.canExport) failRequest(event, 403, 'You do not have access to this document.');
   const markdown = event.url.searchParams.get('format') === 'md';
-  const document = await readDocument(event, subject);
+  const document = await readDocument(event, member.subject);
   if (!document) failRequest(event, 404, 'Document unavailable.');
   return new Response(document.body, {
     headers: {

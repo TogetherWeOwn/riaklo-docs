@@ -181,15 +181,21 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     delete members.get('owner').account_id;
 
     members.get('owner').apps = [];
-    await call(document, owner, 403);
-    await call(save, owner, 403, { ...draft, body: 'unentitled edit' });
+    const expired = await call(document, owner, 403);
+    assert.ok(expired.text.includes('href="/export"'), 'Export-only member needs a download link');
+    const noAccess = await call(save, owner, 403, { ...draft, body: 'unentitled edit' });
+    assert.ok(noAccess.text.includes('unentitled edit'), 'A denied save should keep the submitted draft');
     assert.equal((await call(download, owner, 200)).text, draft.body);
     members.get('owner').export_apps = [];
     await call(download, owner, 403);
     members.get('owner').apps = ['docs'];
     members.get('owner').export_apps = ['docs'];
     members.get('owner').delete_after = Math.floor(Date.now() / 1000) + 60;
-    await call(save, owner, 403, { ...draft, body: 'closing-account edit' });
+    const closing = await call(document, owner, 200);
+    assert.match(closing.text, /<textarea[^>]* readonly/);
+    assert.ok(!closing.text.includes('Save changes'));
+    const locked = await call(save, owner, 403, { ...draft, body: 'closing-account edit' });
+    assert.ok(locked.text.includes('closing-account edit'));
     assert.equal((await call(download, owner, 200)).text, draft.body);
   } finally {
     await mf.dispose();

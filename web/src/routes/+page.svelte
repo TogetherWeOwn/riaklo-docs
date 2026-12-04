@@ -18,7 +18,7 @@
   {#if data.signedIn || form?.message}
     <form method="POST" action={savedDocument ? `/?/save&document=${savedDocument.id}` : '/?/save'} aria-labelledby="editor-heading">
       <label for="document">Document text</label>
-      <textarea id="document" name="body" rows="16" spellcheck="true" readonly={!data.signedIn}
+      <textarea id="document" name="body" rows="16" spellcheck="true" readonly={!data.canEdit}
         value={form?.body ?? savedDocument?.body ?? ''}
         oninput={(event) => edited = event.currentTarget.value !== (savedDocument?.body ?? '')}></textarea>
       <input type="hidden" name="revision" value={form?.revision ?? savedDocument?.revision ?? ''} />
@@ -27,16 +27,14 @@
       {:else}
         <p role="status">{edited ? 'Unsaved changes' : savedDocument ? 'Saved' : ''}</p>
       {/if}
-      {#if data.signedIn}
-        <div class="actions">
-          <button type="submit">{savedDocument ? 'Save changes' : 'Create document'}</button>
-          {#if savedDocument}
-            <a href={`/export?document=${savedDocument.id}`} download>Export text</a>
-            <a href={`/export?format=md&document=${savedDocument.id}`} download>Export Markdown</a>
-          {/if}
-          {#if form?.message}<a href="/">Reopen saved document</a>{/if}
-        </div>
-      {/if}
+      <div class="actions">
+        {#if data.canEdit}<button type="submit">{savedDocument ? 'Save changes' : 'Create document'}</button>{/if}
+        {#if data.canExport && (savedDocument || form?.message)}
+          <a href={savedDocument ? `/export?document=${savedDocument.id}` : '/export'} download>Export text</a>
+          <a href={savedDocument ? `/export?format=md&document=${savedDocument.id}` : '/export?format=md'} download>Export Markdown</a>
+        {/if}
+        {#if form?.message && data.canEdit}<a href="/">Reopen saved document</a>{/if}
+      </div>
     </form>
   {/if}
   {#if data.signedIn}
