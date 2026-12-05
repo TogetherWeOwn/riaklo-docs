@@ -26,3 +26,4 @@ enabled = true
 APP_NAME = "Riaklo Docs"
 DOCS_TEST_ENABLED = "false"
 DATA_LIFECYCLE_ENABLED = "false"
+SUPPORT_INTAKE_ENABLED = "false"
