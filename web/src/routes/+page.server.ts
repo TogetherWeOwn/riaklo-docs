@@ -26,6 +26,7 @@ export const load: PageServerLoad = async (event) => {
   return {
     enabled: true,
     signedIn: !!member,
+    canViewVersions: !!member?.canRead && event.locals.env.REVISION_COMPACTION_ENABLED === 'true',
     canDelete: member?.canEdit && event.locals.env.DATA_LIFECYCLE_ENABLED === 'true',
     deletion: member ? event.url.searchParams.get('deletion') : null,
     canEdit: member?.canEdit ?? false,

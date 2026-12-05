@@ -1,4 +1,5 @@
 mod lifecycle;
+mod versions;
 
 use document_editor::portable::{
     check_markdown_depth, import_html, import_markdown, ConversionError, Download,
@@ -170,7 +171,7 @@ async fn route(mut req: Request, env: &Env) -> Result<Response> {
         let revision = env.var("GIT_SHA")?.to_string();
         return Response::ok(revision);
     }
-    if req.path() != "/document" || !enabled(env) {
+    if !matches!(req.path().as_str(), "/document" | "/versions") || !enabled(env) {
         return Response::error("Unavailable.", 404);
     }
     // This Worker has no public ingress. The web service binding sends the
@@ -182,7 +183,7 @@ async fn route(mut req: Request, env: &Env) -> Result<Response> {
         return Response::error("Invalid session.", 401);
     }
     let workspace = Workspace::new(env, &subject)?;
-    if req.method() == Method::Delete {
+    if req.path() == "/document" && req.method() == Method::Delete {
         if !lifecycle::enabled(env) {
             return Response::error("Deletion is unavailable.", 404);
         }
@@ -213,6 +214,9 @@ async fn route(mut req: Request, env: &Env) -> Result<Response> {
         {
             return Response::error("Document unavailable.", 404);
         }
+    }
+    if req.path() == "/versions" {
+        return versions::route(&workspace, &req, env, head).await;
     }
     match req.method() {
         Method::Get => {

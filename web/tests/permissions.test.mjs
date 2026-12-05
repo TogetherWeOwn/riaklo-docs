@@ -89,7 +89,7 @@ test('document permission matrix on built Workers with D1 and fake body storage'
         compatibilityFlags: ['enable_ctx_exports'],
         ratelimits: { SIGNIN_RATE_LIMIT: { namespace_id: '1', simple: { limit: 1, period: 60 } } },
         bindings: {
-          DATA_LIFECYCLE_ENABLED: 'true', DOCS_TEST_ENABLED: 'true', DOCS_ORIGIN: origin, CORE_ISSUER: issuer,
+          DATA_LIFECYCLE_ENABLED: 'true', REVISION_COMPACTION_ENABLED: 'true', DOCS_TEST_ENABLED: 'true', DOCS_ORIGIN: origin, CORE_ISSUER: issuer,
           GIT_SHA: releaseRevision,
           CORE_CLIENT_ID: 'matrix', DOCS_COOKIE_KEY: key.toString('base64url'), CF_WEB_ANALYTICS_TOKEN: '0'.repeat(32)
         },
@@ -122,7 +122,7 @@ test('document permission matrix on built Workers with D1 and fake body storage'
         ],
         compatibilityDate: '2026-12-04',
         bindings: {
-          DATA_LIFECYCLE_ENABLED: 'true', ACCOUNT_CLOSURE_CONSUMER_KEY: 'fixture-consumer',
+          DATA_LIFECYCLE_ENABLED: 'true', REVISION_COMPACTION_ENABLED: 'true', ACCOUNT_CLOSURE_CONSUMER_KEY: 'fixture-consumer',
           DOCS_TEST_ENABLED: 'true', CORE_ISSUER: issuer, TEST_LANE: 'docsperm', GIT_SHA: releaseRevision,
           KOFRA_ENDPOINT: storageOrigin, KOFRA_REGION: 'test', KOFRA_BUCKET: 'fixture',
           KOFRA_ACCESS_KEY_ID: 'fixture-id', KOFRA_SECRET_ACCESS_KEY: 'fixture-secret'
@@ -222,7 +222,7 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     const db = await mf.getD1Database('DOCUMENTS_DB', 'api');
     const migration = async name => {
       const sql = await readFile(new URL(`../../workers/api/migrations/${name}`, import.meta.url), 'utf8');
-      const statements = sql.replace(/^--.*$/gm, '').split(/;(?=\s*(?:CREATE|INSERT|DROP|ALTER|$))/i);
+      const statements = sql.replace(/^--.*$/gm, '').split(/;(?=\s*(?:CREATE|INSERT|UPDATE|DROP|ALTER|$))/i);
       await db.batch(statements.filter(part => part.trim()).map(part => db.prepare(part)));
     };
     await call('/health', null, 503);
@@ -234,6 +234,7 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     documents.set(`/fixture/lanes/docsperm/docs/${ownerKey}/${id}`, 'Confidential fixture v1');
     await migration('0002_document_ids.sql');
     await migration('0003_data_lifecycle.sql');
+    await migration('0004_revision_compaction.sql');
     const health = await call('/health', null, 200);
     assert.deepEqual(JSON.parse(health.text), { status: 'ok', revision: releaseRevision });
     assert.equal(health.response.headers.get('x-app-revision'), releaseRevision);
@@ -390,7 +391,7 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     documents.set(orphan, 'Legacy unpublished fixture');
     await db.prepare('UPDATE retained_versions SET expires = 1 WHERE owner = ? AND revision = ?').bind(ownerKey, tracked).run();
     await tick();
-    assert.ok(!documents.has(prefix + tracked), 'Expired superseded revision is gone');
+    assert.ok(documents.has(prefix + tracked), 'Compaction keeps confirmed history past legacy expiry');
     assert.ok(!documents.has(orphan), 'Legacy orphan is gone');
     assert.ok(documents.has(prefix + currentRevision), 'Keep the current revision regardless of age');
 
@@ -418,6 +419,85 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     const deleted = await call(`/?/delete&document=${recreated.id}`, member, 303, { revision: recreated.revision, confirm: 'yes' });
     assert.equal(deleted.response.headers.get('location'), '/?deletion=complete');
     await verifyEmpty();
+
+    const savedHead = () => db.prepare('SELECT id, revision FROM documents WHERE owner = ?').bind(ownerKey).first();
+    const revisions = [];
+    const bodies = Array.from({ length: 16 }, (_, i) => `Version ${i}`);
+    bodies[2] = 'Retained daily checkpoint';
+    for (let i = 0; i < bodies.length; i++) {
+      await call('/?/save', member, 303, { body: bodies[i], revision: revisions.at(-1) ?? '' });
+      revisions.push((await savedHead()).revision);
+    }
+    const versionsHead = await savedHead();
+    const now = Math.floor(Date.now() / 1000);
+    const hour = now - now % 3600;
+    const day = now - now % 86400;
+    const timestamps = [day - 31 * 86400, day - 4 * 86400, day - 4 * 86400 + 1,
+      hour - 3 * 3600, hour - 3 * 3600 + 1, hour - 2 * 3600, hour - 2 * 3600 + 1];
+    await db.batch(timestamps.map((time, i) => db.prepare('UPDATE retained_versions SET saved_at = ? WHERE owner = ? AND revision = ?')
+      .bind(time, ownerKey, revisions[i])));
+    // Include the owner even when the previous scan stopped at the end of its page.
+    await db.prepare('DELETE FROM revision_compaction_cursor').run();
+    const putStarted = Promise.withResolvers();
+    const finishConcurrentPut = Promise.withResolvers();
+    beforePut = async () => {
+      putStarted.resolve();
+      await finishConcurrentPut.promise;
+    };
+    const concurrentSave = call(`/?/save&document=${versionsHead.id}`, member, 303, { body: 'Concurrent save', revision: versionsHead.revision });
+    await Promise.race([putStarted.promise, concurrentSave.then(() => assert.fail('Save never reached Kofra PUT'))]);
+    try {
+      await tick();
+      const marked = await db.prepare('SELECT revision FROM retained_versions WHERE owner = ? AND compact_after IS NOT NULL')
+        .bind(ownerKey).all();
+      assert.deepEqual(new Set(marked.results.map(row => row.revision)),
+        new Set([0, 1, 3, 5, 7].map(i => revisions[i])));
+      assert.equal(countObjects(), 16, 'Read grace keeps objects before the due time');
+      await db.prepare('UPDATE retained_versions SET compact_after = 1 WHERE owner = ? AND compact_after IS NOT NULL').bind(ownerKey).run();
+      failDeletes = true;
+      try {
+        await tick();
+        assert.equal(countObjects(), 16, 'Failed deletions leave objects for retry');
+      } finally {
+        failDeletes = false;
+      }
+      documents.delete(prefix + revisions[0]); // Simulate an interrupted deletion after Kofra succeeded.
+      await tick();
+      assert.deepEqual(new Set([...documents.keys()].filter(key => key.startsWith(prefix)).map(key => key.slice(prefix.length))),
+        new Set([2, 4, 6, 8, 9, 10, 11, 12, 13, 14, 15].map(i => revisions[i])));
+      assert.equal((await savedHead()).revision, versionsHead.revision);
+    } finally {
+      beforePut = undefined;
+      finishConcurrentPut.resolve();
+      await concurrentSave;
+    }
+    const afterConcurrent = await savedHead();
+    assert.notEqual(afterConcurrent.revision, versionsHead.revision);
+    assert.ok((await call('/?document=' + versionsHead.id, member, 200)).text.includes('Concurrent save'));
+    const history = (await call('/versions?document=' + versionsHead.id, member, 200)).text;
+    assert.ok(history.includes(revisions[2]) && !history.includes(revisions[0]));
+    await call('/versions?document=' + versionsHead.id, foreign, 404);
+    const restorePath = `/versions?/restore&document=${versionsHead.id}`;
+    const restoreForm = (source, expected) => ({ revision: expected, restore: source });
+    await call(restorePath, member, 409, restoreForm(revisions[2], versionsHead.revision));
+    await call(restorePath, member, 404, restoreForm(revisions[0], afterConcurrent.revision));
+    await db.prepare("CREATE TRIGGER fixture_abort BEFORE UPDATE ON documents BEGIN SELECT RAISE(ABORT, 'fixture interruption'); END").run();
+    try {
+      await call(restorePath, member, 503, restoreForm(revisions[2], afterConcurrent.revision));
+      assert.ok((await call('/?document=' + versionsHead.id, member, 200)).text.includes('Concurrent save'));
+      assert.equal((await savedHead()).revision, afterConcurrent.revision);
+    } finally {
+      await db.prepare('DROP TRIGGER fixture_abort').run();
+    }
+    await call(restorePath, member, 303, restoreForm(revisions[2], afterConcurrent.revision));
+    const restored = await savedHead();
+    assert.equal(restored.id, afterConcurrent.id);
+    assert.ok(!revisions.includes(restored.revision) && restored.revision !== afterConcurrent.revision);
+    assert.ok((await call('/?document=' + restored.id, member, 200)).text.includes(bodies[2]));
+    assert.equal((await call('/export?format=md&document=' + restored.id, member, 200)).text, bodies[2]);
+    await call(`/?/delete&document=${restored.id}`, member, 303, { revision: restored.revision, confirm: 'yes' });
+    await verifyEmpty();
+
 
     await call('/?/save', member, 303, { body: 'Delete with in-flight save', revision: '' });
     const active = await db.prepare('SELECT id, revision FROM documents WHERE owner = ?').bind(ownerKey).first();

@@ -88,6 +88,9 @@
   {:else if data.deletion === 'complete'}
     <p role="status">Saved document deleted.</p>
   {/if}
+  {#if savedDocument && data.canViewVersions && !edited && !saving && !form?.message}
+    <p><a href={`/versions?document=${savedDocument.id}`}>Version history</a></p>
+  {/if}
   {#if savedDocument && data.canDelete && !saving}
     <details>
       <summary>Delete saved document</summary>
