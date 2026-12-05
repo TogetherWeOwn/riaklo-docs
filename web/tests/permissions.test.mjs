@@ -497,6 +497,20 @@ test('document permission matrix on built Workers with D1 and fake body storage'
       revisions.push((await savedHead()).revision);
     }
     const versionsHead = await savedHead();
+    const beforeStaleSave = storageRequests;
+    const staleSave = await apiWorker.fetch('https://documents.internal/document', {
+      method: 'PUT',
+      headers: {
+        'x-document-subject': 'owner',
+        'x-write-checked-at': String(Math.floor(Date.now() / 1000)),
+        'if-match': revisions[0]
+      },
+      body: 'Stale draft'
+    });
+    assert.equal(staleSave.status, 409, 'The reservation rejects a stale save without an explicit item ID');
+    await staleSave.body?.cancel();
+    assert.equal(storageRequests, beforeStaleSave, 'A stale reservation never reaches object storage');
+    assert.deepEqual(await savedHead(), versionsHead);
     const now = Math.floor(Date.now() / 1000);
     const hour = now - now % 3600;
     const day = now - now % 86400;
