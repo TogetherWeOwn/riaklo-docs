@@ -6,6 +6,7 @@ import { documentCsp } from 'suite-web-shell/edge-security';
 export default defineConfig({
   plugins: [sveltekit({
     adapter: adapter({ config: 'svelte-build.toml' }),
+    inlineStyleThreshold: 1200,
     csp: {
       ...documentCsp,
       directives: {
