@@ -76,7 +76,7 @@ test('document permission matrix on built Workers with D1 and fake body storage'
   let failDeletes = false;
   let failAck = false;
   let beforePut;
-  const mf = new Miniflare(convertV4MiniflareOptions({
+  const options = {
     workers: [
       {
         name: 'web',
@@ -176,7 +176,14 @@ test('document permission matrix on built Workers with D1 and fake body storage'
         }
       }
     ]
-  }));
+  };
+  const [, apiConfig] = options.workers;
+  options.workers.push({
+    ...apiConfig,
+    name: 'api-legacy-expiry',
+    bindings: { ...apiConfig.bindings, REVISION_COMPACTION_ENABLED: 'false' }
+  });
+  const mf = new Miniflare(convertV4MiniflareOptions(options));
 
   async function cookie(subject, token = subject) {
     const value = await new EncryptJWT({ subject, token })
@@ -394,6 +401,15 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     assert.ok(documents.has(prefix + tracked), 'Compaction keeps confirmed history past legacy expiry');
     assert.ok(!documents.has(orphan), 'Legacy orphan is gone');
     assert.ok(documents.has(prefix + currentRevision), 'Keep the current revision regardless of age');
+    await db.prepare('INSERT INTO retained_versions (owner, revision, expires, writing) VALUES (?, ?, 0, 0)')
+      .bind(ownerKey, 'invalid-revision').run();
+    const legacyApi = await mf.getWorker('api-legacy-expiry');
+    await legacyApi.scheduled({ cron: '*/5 * * * *' });
+    assert.ok(!documents.has(prefix + tracked), 'Flag-off cleanup deletes expired confirmed versions');
+    const remaining = await db.prepare('SELECT revision FROM retained_versions WHERE owner = ? AND expires <= 1').bind(ownerKey).all();
+    assert.deepEqual(remaining.results, [{ revision: 'invalid-revision' }], 'A malformed row stays for diagnosis');
+    assert.ok(documents.has(prefix + currentRevision), 'Flag-off cleanup protects the current save');
+    await db.prepare('DELETE FROM retained_versions WHERE owner = ? AND revision = ?').bind(ownerKey, 'invalid-revision').run();
 
     const beforeFailure = countObjects();
     await db.prepare("CREATE TRIGGER fixture_abort BEFORE UPDATE ON documents BEGIN SELECT RAISE(ABORT, 'fixture interruption'); END").run();
