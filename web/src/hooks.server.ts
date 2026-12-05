@@ -8,7 +8,16 @@ export const handle: Handle = async ({ event, resolve }) => {
   if (event.request.method === 'POST' && event.request.headers.get('origin') !== event.url.origin) {
     error(403, { message: 'Submit this form from the editor.', requestId: event.locals.requestId });
   }
-  return resolve(event);
+  const response = await resolve(event);
+  const { env: bindings, verifiedSession } = event.locals;
+  if (bindings.RELIABILITY_SIGNALS_ENABLED === 'true' && verifiedSession && !event.isSubRequest) {
+    try {
+      bindings.RELIABILITY_REQUESTS?.writeDataPoint({ indexes: ['signed_in'], doubles: [response.status] });
+    } catch {
+      // Analytics delivery must not change the application's response.
+    }
+  }
+  return response;
 };
 
 export const handleError: HandleServerError = ({ event }) => ({

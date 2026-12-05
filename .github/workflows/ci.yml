@@ -110,6 +110,8 @@ jobs:
             GIT_CONFIG_VALUE_1=https://github.com/TogetherWeOwn/riaklo.git \
             npm ci --no-audit --no-fund
       - run: npm run check
+      - run: node --test ../workers/reliability/reliability.test.ts
+      - run: npx --no-install wrangler deploy --config ../workers/reliability/wrangler.toml --env production --dry-run --outdir "$RUNNER_TEMP/reliability-worker"
       - run: npm run build
       - run: npx --no-install wrangler deploy --config wrangler.toml --env="" --dry-run --outdir "$RUNNER_TEMP/docs-web-worker"
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0

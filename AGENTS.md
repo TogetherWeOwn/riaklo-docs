@@ -13,6 +13,8 @@
 
 The [release runbook](docs/release.md) records §2 step 8 evidence and the protected hostname withdrawal procedure.
 
+The [reliability runbook](docs/reliability.md) covers the public probes, signed-in 5xx alerts and readout.
+
 ## What this project is
 
 The Riaklo document editor, a private app repository on the shared core. Operator is TWO Gaming LLC. Work is tracked in the Riaklo queue under the T3 handoff progress directory.

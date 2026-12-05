@@ -5,6 +5,7 @@ declare global {
     interface Error { message: string; requestId: string; canExport?: boolean }
     interface Locals {
       env: WorkerEnv;
+      verifiedSession?: boolean;
       requestId: string;
       deniedSave?: { signedIn: boolean; canExport: boolean };
     }

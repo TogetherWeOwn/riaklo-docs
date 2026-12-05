@@ -153,6 +153,7 @@ export async function documentMember(event: RequestEvent) {
       !appList(entitlements.export_apps)) {
     failRequest(event, 503, 'Could not verify document access. Try again.');
   }
+  event.locals.verifiedSession = true;
   const canRead = entitlements.apps.includes('docs');
   return {
     subject: member.sub,
