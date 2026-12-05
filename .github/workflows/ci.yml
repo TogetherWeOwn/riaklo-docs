@@ -117,7 +117,7 @@ jobs:
       - run: rm -f .wrangler/deploy/config.json
       - run: npx --no-install wrangler deploy --config wrangler.toml --env="" --dry-run --outdir "$RUNNER_TEMP/docs-web-worker"
       - run: RELIABILITY_WEB_BUNDLE="$RUNNER_TEMP/docs-web-worker" node --test tests/reliability.test.mjs
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: docs-api-worker
           path: workers/api/build
