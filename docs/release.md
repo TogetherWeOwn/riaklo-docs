@@ -13,12 +13,9 @@ separate release under the same gate.
 Dispatch **Docs release** on `main` with `target=test` and that commit's successful
 CI run ID. Use a fresh, hyphen-free `docs`-prefixed site key for concurrent work.
 The `staging` environment provides `CLOUDFLARE_ACCOUNT_ID` and
-`CLOUDFLARE_API_TOKEN` for Workers and D1. Supply
-`CF_WEB_ANALYTICS_API_TOKEN` there if the deployment token cannot manage Web
-Analytics. When the test credential cannot manage registrations, pre-register the
-exact lane host for manual injection, set its token as
-`CF_WEB_ANALYTICS_TOKEN` in the staging environment for the run, then remove the
-secret and registration and verify their absence.
+`CLOUDFLARE_API_TOKEN` for Workers and D1. Set its `CF_WEB_ANALYTICS_TOKEN`
+secret to the suite's shared staging beacon token for the account's
+`<account>.workers.dev` suffix. Every Docs lane reuses that registration.
 
 The workflow checks the revision stamped on each Worker through the private API
 binding and runs a read-only schema query in the migrated test D1. It checks every application
@@ -27,13 +24,13 @@ waits for Cloudflare to accept a beacon from Chromium. It records deployed Logs
 and Traces settings, and prints the request IDs and Ray IDs. Use `t3-trace <request-id>` and
 `t3-trace <ray-id>` with the printed Worker name to verify the error log and trace.
 The test uses no account sessions or Kofra storage. After the smoke it deletes
-the Workers, database and any Web Analytics registration it created, and reads
-back their absence. A passing run retains the artifact SHA-256 for promotion.
+the Workers and database and reads back their absence. A passing run retains
+the artifact SHA-256 for promotion.
 
 After an interrupted test run has stopped, use the staging credential and
 `python3 .github/scripts/test_site_sweep.py --project riaklo --key-prefix docs --only ts-riaklo-<site-key> --idle-hours 0 --max-hours 0 --apply`.
-Verify the named Workers and D1 are gone and remove any remaining Web Analytics
-registration for that exact workers.dev test host.
+Verify the named Workers and D1 are gone. The core suite's hourly sweep removes
+legacy per-lane Web Analytics registrations.
 
 ## Production environment
 

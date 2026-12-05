@@ -134,7 +134,6 @@ jobs:
           SITE_KEY: ${{ inputs.site_key }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CF_WEB_ANALYTICS_API_TOKEN: ${{ secrets.CF_WEB_ANALYTICS_API_TOKEN }}
           CF_WEB_ANALYTICS_TOKEN: ${{ secrets.CF_WEB_ANALYTICS_TOKEN }}
           DOCS_PRODUCTION_D1_ID: ${{ vars.DOCS_PRODUCTION_D1_ID }}
           DOCS_PRODUCTION_ENABLED: ${{ vars.DOCS_PRODUCTION_ENABLED }}
