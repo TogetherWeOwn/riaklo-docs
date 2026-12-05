@@ -121,6 +121,8 @@ jobs:
         with:
           name: docs-api-worker
           path: workers/api/build
+      - name: Check API failure logs carry request IDs and fixed causes
+        run: node --test tests/api-errors.test.mjs
       - name: Exercise document permissions with D1 and fake body storage
         run: DOCS_WEB_BUNDLE="$RUNNER_TEMP/docs-web-worker" node --test tests/permissions.test.mjs
       - run: node --test tests/support.test.mjs
