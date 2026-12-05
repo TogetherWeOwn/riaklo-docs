@@ -76,3 +76,5 @@ restoration, use the rehearsed provider restore from 8d after checking for
 writes since the snapshot. Record that decision and the restoration readback
 before redeploying. Recheck both Worker revisions, D1 health, the error page and
 telemetry after restoring public ingress.
+
+Keep `REVISION_BYTES_ENABLED=false` in the checked-in profiles. Apply the additive revision body migration before deploying the Worker. If a later rollout enables optimized writes, retain this release or a later reader-capable API for rollback. Turning the flag off restores raw writes while preserving reads of compressed and shared revisions. Historical raw bodies remain readable.
