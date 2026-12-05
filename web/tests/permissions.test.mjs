@@ -7,6 +7,7 @@ import { EncryptJWT } from 'jose';
 import { convertV4MiniflareOptions, Miniflare, Response } from 'miniflare';
 
 const origin = 'https://ts-riaklo-docsperm-web.example.workers.dev';
+const readOnlyOrigin = 'https://ts-riaklo-docsreadonly-web.example.workers.dev';
 const issuer = 'https://ts-riaklo-docsperm-core.example.workers.dev';
 const storageOrigin = 'https://storage.example.test';
 const cookieName = '__Host-document-session';
@@ -187,11 +188,17 @@ test('document permission matrix on built Workers with D1 and fake body storage'
       }
     ]
   };
-  const [, apiConfig] = options.workers;
+  const [webConfig, apiConfig] = options.workers;
   options.workers.push({
     ...apiConfig,
     name: 'api-legacy-expiry',
     bindings: { ...apiConfig.bindings, REVISION_COMPACTION_ENABLED: 'false' }
+  });
+  options.workers.push({
+    ...webConfig,
+    name: 'web-read-only',
+    routes: [readOnlyOrigin + '/*'],
+    bindings: { ...webConfig.bindings, DOCS_ORIGIN: readOnlyOrigin, DOCS_READ_ONLY: 'true' }
   });
   const mf = new Miniflare(convertV4MiniflareOptions(options));
 
@@ -203,11 +210,11 @@ test('document permission matrix on built Workers with D1 and fake body storage'
       .encrypt(key);
     return `${cookieName}=${value}`;
   }
-  async function call(path, cookieValue, status, form) {
+  async function call(path, cookieValue, status, form, requestOrigin = origin) {
     const requestBody = form instanceof FormData
-      ? new Request(origin, { method: 'POST', body: form })
+      ? new Request(requestOrigin, { method: 'POST', body: form })
       : null;
-    const response = await mf.dispatchFetch(origin + path, {
+    const response = await mf.dispatchFetch(requestOrigin + path, {
       method: form ? 'POST' : 'GET',
       redirect: 'manual',
       headers: {
@@ -215,7 +222,7 @@ test('document permission matrix on built Workers with D1 and fake body storage'
         ...(cookieValue && { cookie: cookieValue }),
         // Public request headers must not impersonate the owner at the private binding.
         'x-document-subject': 'owner',
-        ...(form && { origin, 'content-type': requestBody?.headers.get('content-type') ?? 'application/x-www-form-urlencoded' })
+        ...(form && { origin: requestOrigin, 'content-type': requestBody?.headers.get('content-type') ?? 'application/x-www-form-urlencoded' })
       },
       body: requestBody ? await requestBody.arrayBuffer() : form && new URLSearchParams(form).toString()
     });
@@ -542,6 +549,15 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     await call('/versions?document=' + versionsHead.id, foreign, 403);
     const restorePath = `/versions?/restore&document=${versionsHead.id}`;
     const restoreForm = (source, expected) => ({ revision: expected, restore: source });
+    const frozenHistory = await call(`/versions?document=${versionsHead.id}`, member, 200, undefined, readOnlyOrigin);
+    assert.ok(!frozenHistory.text.includes('Restore as a new save'));
+    const beforeBlockedRestore = storageRequests;
+    const frozenRestore = await call(restorePath, member, 423, restoreForm(revisions[2], afterConcurrent.revision), readOnlyOrigin);
+    assert.match(frozenRestore.text, /The editor is temporarily read-only/);
+    assert.equal(storageRequests, beforeBlockedRestore, 'Read-only restore does not access object storage');
+    assert.equal((await savedHead()).revision, afterConcurrent.revision);
+    const frozenExport = await call(`/export?format=md&document=${versionsHead.id}`, member, 200, undefined, readOnlyOrigin);
+    assert.equal(frozenExport.text, 'Concurrent save');
     await call(restorePath, member, 409, restoreForm(revisions[2], versionsHead.revision));
     await call(restorePath, member, 404, restoreForm(revisions[0], afterConcurrent.revision));
     await db.prepare("CREATE TRIGGER fixture_abort BEFORE UPDATE ON documents BEGIN SELECT RAISE(ABORT, 'fixture interruption'); END").run();

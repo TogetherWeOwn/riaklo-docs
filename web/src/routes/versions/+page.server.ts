@@ -3,6 +3,7 @@ import { documentMember } from '#lib/server/account.ts';
 import { documentRequest } from '#lib/server/document.ts';
 import { readEditorForm } from '#lib/server/form.ts';
 import { failRequest, preview } from '#lib/server/platform.ts';
+import { readOnly, readOnlyMessage } from '#lib/server/release-controls.ts';
 import type { Actions, PageServerLoad, RequestEvent } from './$types';
 
 const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
@@ -37,7 +38,7 @@ export const load: PageServerLoad = async (event) => {
       || !Number.isSafeInteger(version.saved_at) || !Number.isFinite(new Date(version.saved_at * 1000).getTime()))) {
     failRequest(event, 503, unavailable);
   }
-  return { ...history, canRestore: member.canEdit };
+  return { ...history, canRestore: member.canEdit && !readOnly(event) };
 };
 
 export const actions: Actions = {
@@ -48,6 +49,7 @@ export const actions: Actions = {
     }
     const member = await memberForHistory(event);
     if (!member.canEdit) failRequest(event, 403, 'You cannot restore this document.');
+    if (readOnly(event)) failRequest(event, 423, readOnlyMessage);
     const form = await readEditorForm(event);
     const revision = form.get('revision');
     const restore = form.get('restore');

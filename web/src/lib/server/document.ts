@@ -61,7 +61,7 @@ export async function readDocument(event: RequestEvent, subject: string) {
   if (response.status === 404) failRequest(event, 404, 'Document unavailable.');
   if (!response.ok) failRequest(event, 503, 'Could not open the saved document. Try again.', 'open');
   const document = await response.json().catch(() => {
-    failRequest(event, 503, 'Could not read the saved document.', 'open');
+    failRequest(event, 500, 'Could not read the saved document.', 'open');
   }) as Document | null;
   return document && { ...document, canViewVersions: response.headers.get('x-version-history') === 'true' };
 }

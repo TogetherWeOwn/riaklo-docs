@@ -201,7 +201,11 @@ async fn route(mut req: Request, env: &Env) -> Result<Response> {
         let revision = env.var("GIT_SHA")?.to_string();
         return Response::ok(revision);
     }
-    if !matches!(req.path().as_str(), "/document" | "/versions" | "/admission") || !enabled(env) {
+    if !matches!(
+        req.path().as_str(),
+        "/document" | "/versions" | "/admission"
+    ) || !enabled(env)
+    {
         return Response::error("Unavailable.", 404);
     }
     // This Worker has no public ingress. The web service binding sends the
