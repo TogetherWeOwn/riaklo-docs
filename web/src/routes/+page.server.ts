@@ -6,7 +6,7 @@ import { failRequest, preview } from '$lib/server/platform';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async (event) => {
-  if (!preview(event)) return { enabled: false };
+  if (!preview(event)) return { enabled: false, requestId: event.locals.requestId };
   if (event.url.searchParams.get('signin') === 'failed') {
     failRequest(event, 400, 'Sign-in could not be completed. Return to the editor and try again.');
   }

@@ -114,3 +114,4 @@ jobs:
           path: workers/api/build
       - name: Exercise document permissions with D1 and fake body storage
         run: DOCS_WEB_BUNDLE="$RUNNER_TEMP/docs-web-worker" node --test tests/permissions.test.mjs
+      - run: node --test tests/support.test.mjs

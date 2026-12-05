@@ -10,7 +10,7 @@
 
 <h1 id="editor-heading">Your document</h1>
 {#if !data.enabled}
-  <p>The editor is currently unavailable.</p>
+  <p>The editor is currently unavailable. Request ID <code>{data.requestId}</code></p>
 {:else}
   {#if !data.signedIn}
     <form method="POST" action="/auth/start"><button>Sign in</button></form>
