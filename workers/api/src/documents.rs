@@ -1,4 +1,5 @@
 mod lifecycle;
+mod revisions;
 mod versions;
 
 use document_editor::portable::{
@@ -16,6 +17,15 @@ use worker::*;
 struct Head {
     id: Uuid,
     revision: Uuid,
+    #[serde(skip_serializing)]
+    digest: Option<String>,
+    #[serde(skip_serializing)]
+    body_revision: Option<Uuid>,
+}
+
+enum SaveKind {
+    Edit,
+    Restore,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -101,18 +111,14 @@ impl Workspace {
 
     async fn head(&self) -> Result<Option<Head>> {
         self.db
-            .prepare("SELECT id, revision FROM documents WHERE owner = ?1 AND NOT EXISTS (SELECT 1 FROM erasures WHERE owner = ?1)")
+            .prepare(
+                "SELECT h.id, h.revision, b.digest, b.body_revision FROM documents h
+             LEFT JOIN revision_bodies b ON b.owner = h.owner AND b.revision = h.revision
+             WHERE h.owner = ?1 AND NOT EXISTS (SELECT 1 FROM erasures WHERE owner = ?1)",
+            )
             .bind(&[self.owner.clone().into()])?
             .first(None)
             .await
-    }
-
-    async fn body(&self, env: &Env, revision: Uuid) -> Result<String> {
-        let object = storage(env)?
-            .get(&env.var("KOFRA_BUCKET")?.to_string(), &self.key(revision))
-            .await
-            .map_err(|_| Error::from("Document body unavailable"))?;
-        String::from_utf8(object.body).map_err(|_| Error::from("Invalid text"))
     }
 
     async fn save(
@@ -121,8 +127,25 @@ impl Workspace {
         head: Option<Head>,
         body: Vec<u8>,
         deadline: i64,
+        kind: SaveKind,
     ) -> Result<Response> {
         let revision = Uuid::new_v4();
+        let digest = revisions::enabled(env).then(|| format!("{:x}", Sha256::digest(&body)));
+        if let Some((head, digest)) = head.as_ref().zip(digest.as_deref()) {
+            if matches!(kind, SaveKind::Edit) && self.unchanged(env, head, digest, &body).await {
+                return self.confirm_unchanged(head, deadline).await;
+            }
+            if let Some(saved) = self.reuse_body(head, revision, digest, deadline).await? {
+                return Response::from_json(&saved);
+            }
+        }
+        let raw_type = "text/plain; charset=utf-8";
+        let (body, content_type) = if digest.is_some() {
+            crate::revision_body::encode(body, raw_type)
+                .map_err(|_| Error::from("Revision compression failed"))?
+        } else {
+            (body, raw_type)
+        };
         if !self
             .reserve_write(revision, head.as_ref().map(|head| head.revision), deadline)
             .await?
@@ -135,40 +158,44 @@ impl Workspace {
                 &env.var("KOFRA_BUCKET")?.to_string(),
                 &self.key(revision),
                 body,
-                Some("text/plain; charset=utf-8"),
+                Some(content_type),
             )
             .await
             .map_err(|_| Error::from("Document body write failed"))?;
 
-        let id = head.as_ref().map_or_else(Uuid::new_v4, |head| head.id);
+        let revision = revision.to_string();
         let write = match head {
             Some(head) => self
                 .db
                 .prepare("UPDATE documents SET revision = ?, saved_at = CURRENT_TIMESTAMP WHERE owner = ?2 AND id = ?3 AND revision = ?4
                   AND EXISTS (SELECT 1 FROM retained_versions WHERE owner = ?2 AND revision = ?1 AND writing = 1 AND expires > unixepoch())
                   AND NOT EXISTS (SELECT 1 FROM erasures WHERE owner = ?2) RETURNING id, revision")
-                .bind(&[revision.to_string().into(), self.owner.clone().into(), id.to_string().into(), head.revision.to_string().into()])?,
+                .bind(&[revision.clone().into(), self.owner.clone().into(), head.id.to_string().into(), head.revision.to_string().into()])?,
             None => self
                 .db
                 .prepare("INSERT INTO documents (id, revision, owner) SELECT ?3, ?1, ?2 WHERE EXISTS (SELECT 1 FROM retained_versions WHERE owner = ?2 AND revision = ?1 AND writing = 1 AND expires > unixepoch())
                   AND NOT EXISTS (SELECT 1 FROM erasures WHERE owner = ?2)
                   ON CONFLICT(owner) DO NOTHING RETURNING id, revision")
-                .bind(&[revision.to_string().into(), self.owner.clone().into(), id.to_string().into()])?,
+                .bind(&[revision.clone().into(), self.owner.clone().into(), Uuid::new_v4().to_string().into()])?,
         };
-        let release = self.release_write(&revision.to_string())?;
-        let retire = self.retire_write(&revision.to_string())?;
-        let result = match self.db.batch(vec![write, release, retire]).await {
+        let mut commit = vec![write];
+        if let Some(digest) = digest {
+            commit.push(self.record_body(&revision, &digest)?);
+        }
+        commit.push(self.release_write(&revision)?);
+        commit.push(self.retire_write(&revision)?);
+        let result = match self.db.batch(commit).await {
             Ok(results) => results,
             Err(problem) => {
                 // The PUT completed. Keep the failed write on the expiry list.
-                let _ = self.retire_write(&revision.to_string())?.run().await;
+                let _ = self.retire_write(&revision)?.run().await;
                 return Err(problem);
             }
         };
-        if result[0].results::<Head>()?.is_empty() {
+        let Some(saved) = result[0].results::<Head>()?.into_iter().next() else {
             return Response::error("A newer revision exists.", 409);
-        }
-        Response::from_json(&Head { id, revision })
+        };
+        Response::from_json(&saved)
     }
 }
 
@@ -262,14 +289,19 @@ async fn route(mut req: Request, env: &Env) -> Result<Response> {
     match req.method() {
         Method::Get => {
             let download = req.headers().get("x-document-export")?;
-            let Some(Head { id, revision }) = head else {
+            let Some(head) = head else {
                 return if download.is_some() {
                     Response::error("Document unavailable.", 404)
                 } else {
                     Response::from_json(&None::<Document>)
                 };
             };
-            let body = workspace.body(env, revision).await?;
+            let bytes = workspace
+                .fetch_body(env, head.body_revision.unwrap_or(head.revision))
+                .await?
+                .ok_or_else(|| Error::from("Document body unavailable"))?;
+            let body = String::from_utf8(bytes).map_err(|_| Error::from("Invalid text"))?;
+            let Head { id, revision, .. } = head;
             match download {
                 Some(extension) => {
                     let Some(format) = Download::from_extension(&extension) else {
@@ -328,7 +360,9 @@ async fn route(mut req: Request, env: &Env) -> Result<Response> {
             if body.len() > MAX_DOCUMENT_BYTES {
                 return Response::error("Imported Markdown exceeds the text limit.", 413);
             }
-            workspace.save(env, head, body, deadline).await
+            workspace
+                .save(env, head, body, deadline, SaveKind::Edit)
+                .await
         }
         _ => Response::error("Method not allowed.", 405),
     }
