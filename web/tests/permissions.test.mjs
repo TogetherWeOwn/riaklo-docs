@@ -260,6 +260,7 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     await migration('0003_data_lifecycle.sql');
     await migration('0004_revision_compaction.sql');
     await migration('0005_admissions.sql');
+    await migration('0006_revision_bodies.sql');
     const apiWorker = await mf.getWorker('api');
     const admission = async (subject, method = 'GET') => {
       const response = await apiWorker.fetch('https://documents.internal/admission', {
