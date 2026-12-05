@@ -64,6 +64,16 @@ test('public help and web errors include the expected references and RUM', { tim
     if (path === '/') assert.ok(html.includes(`<code>${requestId(response)}</code>`));
   }
 
+  for (const path of ['/support', '/%2573upport%252fReport']) {
+    const response = await get(`${path}?%72equestId=synthetic-id&title=synthetic-title#private`, 'text/html', {
+      redirect: 'manual'
+    });
+    assert.equal(response.status, 303, path);
+    assert.equal(response.headers.get('location'), path + '#');
+    assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(await response.text(), '');
+  }
+
   for (const [path, status, init] of [
     ['/missing-page', 404, {}],
     ['/export', 404, {}],
@@ -81,7 +91,7 @@ test('public help and web errors include the expected references and RUM', { tim
       redirect: 'manual'
     });
     assert.equal(legacy.status, 303);
-    assert.equal(legacy.headers.get('location'), reportLink);
+    assert.equal(legacy.headers.get('location'), reportLink + '#');
     assert.equal(legacy.headers.get('referrer-policy'), 'no-referrer');
     assert.equal(await legacy.text(), '');
     const report = await get(reportLink);
