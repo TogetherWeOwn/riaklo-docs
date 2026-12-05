@@ -50,8 +50,8 @@ export default {
     }
     response.headers.set('x-request-id', id);
     response.headers.set('cache-control', 'private, no-store');
-    // Native form POSTs need their same-origin Origin header for CSRF checks.
-    response.headers.set('referrer-policy', 'same-origin');
+    // Web Analytics needs an origin referrer. Keep document paths and query strings private.
+    response.headers.set('referrer-policy', 'strict-origin');
     response.headers.set('x-content-type-options', 'nosniff');
     response.headers.set('x-robots-tag', 'noindex, nofollow');
     if (env.GIT_SHA) response.headers.set('x-app-revision', env.GIT_SHA);

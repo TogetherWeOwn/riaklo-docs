@@ -12,12 +12,11 @@ const { chromium } = require(process.env.DOCS_PLAYWRIGHT || '../../web/node_modu
       page.waitForResponse((response) => {
         const url = new URL(response.url());
         return ['cloudflareinsights.com', origin.hostname].includes(url.hostname)
-          && url.pathname === '/cdn-cgi/rum' && response.request().method() === 'POST'
-          && response.ok();
+          && url.pathname === '/cdn-cgi/rum' && response.request().method() === 'POST';
       }),
       page.goto(origin.href, { waitUntil: 'load' })
-        .then(() => page.goto(new URL('/support', origin).href))
     ]);
+    assert.ok(beacon.ok(), `Cloudflare RUM returned HTTP ${beacon.status()}`);
     console.log(`Cloudflare accepted the browser's RUM beacon (HTTP ${beacon.status()}).`);
   } finally {
     await browser.close();

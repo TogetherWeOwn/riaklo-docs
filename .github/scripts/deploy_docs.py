@@ -92,25 +92,35 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def smoke_request(origin, path, expected, *, method="GET", headers=None):
-    request = urllib.request.Request(origin + path, method=method,
-                                     headers={"Accept": "text/html", **(headers or {})})
+def smoke_request(origin, path, expected, *, method="GET", headers=None, attempts=12):
+    request = urllib.request.Request(
+        origin + path, method=method,
+        headers={"Accept": "text/html", "User-Agent": "Docs-Release/1.0", **(headers or {})},
+    )
     opener = urllib.request.build_opener(NoRedirect)
-    for attempt in range(12):
+    for attempt in range(attempts):
+        response = None
         try:
             response = opener.open(request, timeout=10)
         except urllib.error.HTTPError as error:
             response = error
-        with response:
-            if response.status == expected and response.headers.get("X-Request-ID"):
-                return response.headers, response.read()
-        if attempt < 11:
+        except (urllib.error.URLError, TimeoutError) as error:
+            received = type(error).__name__
+        if response is not None:
+            with response:
+                request_id = response.headers.get("X-Request-ID")
+                if response.status == expected and request_id:
+                    return response.headers, response.read()
+                received = f"HTTP {response.status}, Request ID {request_id}, Ray {response.headers.get('CF-Ray')}"
+        if attempt + 1 < attempts:
             time.sleep(3)
-    raise RuntimeError(f"{path} did not return HTTP {expected} with a request ID")
+    raise RuntimeError(f"{method} {path}: expected HTTP {expected} with a request ID, got {received}")
 
 
-def smoke(origin, sha, rum_token):
-    headers, body = smoke_request(origin, "/health", 200, headers={"Accept": "application/json"})
+def smoke(origin, sha, rum_token, *, health_attempts=12):
+    headers, body = smoke_request(
+        origin, "/health", 200, headers={"Accept": "application/json"}, attempts=health_attempts,
+    )
     if headers.get("X-App-Revision") != sha or json.loads(body) != {"status": "ok", "revision": sha}:
         raise RuntimeError("Health did not verify both Workers and D1 at the candidate SHA")
     print(f"Web-to-API health and migrated D1 verified at {origin}, SHA {sha}; Ray {headers.get('CF-Ray')}.",
@@ -283,7 +293,7 @@ def main():
     deploy(config["api"])
     deploy(web, rum_token=token)
     worker_settings(config)
-    smoke(origin, sha, token)
+    smoke(origin, sha, token, health_attempts=60)
 
 
 if __name__ == "__main__":

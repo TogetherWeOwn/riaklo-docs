@@ -20,8 +20,8 @@ exact lane host for manual injection, set its token as
 `CF_WEB_ANALYTICS_TOKEN` in the staging environment for the run, then remove the
 secret and registration and verify their absence.
 
-The workflow checks both candidate revisions through the private API binding and
-a read-only schema query in the migrated test D1. It checks every application
+The workflow checks the revision stamped on each Worker through the private API
+binding and runs a read-only schema query in the migrated test D1. It checks every application
 HTML route, including forced errors, for the registered Cloudflare beacon and
 checks the beacon submission in Chromium. It records deployed Logs and Traces
 settings, and prints the request IDs and Ray IDs. Use `t3-trace <request-id>` and
@@ -64,7 +64,8 @@ scheduled work, also verify the first successful execution of each schedule.
 
 ## Rollback
 
-For a first release or a user-visible regression, dispatch
+For a first release or a user-visible regression, cancel any running or queued
+production deploy and wait for it to stop. Dispatch
 `target=withdraw` from `main` with the release record. It detaches the public
 hostname from the intended web Worker and verifies the mapping is gone. It is
 available with the release switch off. The API, retained Worker versions and D1
