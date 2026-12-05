@@ -9,15 +9,33 @@ const { chromium } = require(process.env.DOCS_PLAYWRIGHT || '../../web/node_modu
   try {
     const page = await browser.newPage();
     const [beacon] = await Promise.all([
-      page.waitForResponse((response) => {
-        const url = new URL(response.url());
-        return ['cloudflareinsights.com', origin.hostname].includes(url.hostname)
-          && url.pathname === '/cdn-cgi/rum' && response.request().method() === 'POST';
-      }),
+      page.waitForRequest((request) =>
+        request.url() === 'https://cloudflareinsights.com/cdn-cgi/rum' && request.method() === 'POST'
+      ),
       page.goto(origin.href, { waitUntil: 'load' })
     ]);
-    assert.ok(beacon.ok(), `Cloudflare RUM returned HTTP ${beacon.status()}`);
-    console.log(`Cloudflare accepted the browser's RUM beacon (HTTP ${beacon.status()}).`);
+    const headers = await beacon.allHeaders();
+    assert.equal(headers.origin, origin.origin);
+    assert.equal(headers.referer, origin.href);
+    const response = await beacon.response();
+    if (response?.ok()) {
+      console.log(`Cloudflare accepted the browser's RUM beacon (HTTP ${response.status()}).`);
+      return;
+    }
+    // Chromium can hide the response on a CORS failure. Check the same
+    // browser-generated payload against the collector and report both results.
+    assert.equal(response, null, 'The browser received a non-success response from Cloudflare RUM');
+    const body = beacon.postDataBuffer();
+    assert.ok(body?.length, 'The browser must generate a RUM payload');
+    const receipt = await fetch(beacon.url(), {
+      method: 'POST',
+      headers: { origin: headers.origin, referer: headers.referer, 'content-type': headers['content-type'] },
+      body,
+      redirect: 'error',
+      signal: AbortSignal.timeout(10_000)
+    });
+    assert.ok(receipt.ok, `Cloudflare RUM returned HTTP ${receipt.status}`);
+    console.log(`Chromium sent the RUM beacon but could not read the response. Cloudflare accepted the captured payload (HTTP ${receipt.status}).`);
   } finally {
     await browser.close();
   }
