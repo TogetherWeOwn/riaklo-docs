@@ -26,6 +26,8 @@ export const load: PageServerLoad = async (event) => {
   return {
     enabled: true,
     signedIn: !!member,
+    canDelete: member?.canEdit && event.locals.env.DATA_LIFECYCLE_ENABLED === 'true',
+    deletion: member ? event.url.searchParams.get('deletion') : null,
     canEdit: member?.canEdit ?? false,
     canExport: member?.canExport ?? false,
     document: member ? await readDocument(event, member.subject) : null
@@ -40,9 +42,9 @@ function validRevision(revision: string) {
   return revision === '' || isUuid(revision);
 }
 
-async function submit(event: RequestEvent, subject: string, draft: DocumentWrite) {
+async function submit(event: RequestEvent, subject: string, draft: DocumentWrite, checkedAt: number) {
   try {
-    const response = await documentRequest(event, subject, { save: draft });
+    const response = await documentRequest(event, subject, { save: draft, checkedAt });
     if (response.status === 404) failRequest(event, 404, 'Document unavailable.');
     return response;
   } catch (problem) {
@@ -52,14 +54,37 @@ async function submit(event: RequestEvent, subject: string, draft: DocumentWrite
 }
 
 export const actions: Actions = {
+  delete: async (event) => {
+    const checkedAt = Math.floor(Date.now() / 1000);
+    if (!preview(event)) failRequest(event, 404, 'Page unavailable.');
+    if (event.request.headers.get('origin') !== event.url.origin) {
+      failRequest(event, 403, 'Delete from the editor on this site.');
+    }
+    const member = await documentMember(event);
+    if (!member) failRequest(event, 401, 'Sign in before deleting.');
+    if (event.locals.env.DATA_LIFECYCLE_ENABLED !== 'true') failRequest(event, 404, 'Deletion is unavailable.');
+    if (!member.canEdit) failRequest(event, 403, 'You cannot delete this document.');
+    const form = await readEditorForm(event);
+    const revision = form.get('revision');
+    if (!isUuid(revision) || form.get('confirm') !== 'yes') {
+      failRequest(event, 400, 'Confirm permanent deletion of the saved document.');
+    }
+    const response = await documentRequest(event, member.subject, { remove: revision, checkedAt });
+    if (response.status === 404) failRequest(event, 404, 'Saved document unavailable.');
+    if (response.status === 409) failRequest(event, 409, 'Reopen the saved document before deleting.');
+    if (response.status === 202) redirect(303, '/?deletion=requested');
+    if (response.status !== 204) failRequest(event, 503, 'Deletion could not be confirmed. Reopen the editor to check.');
+    redirect(303, '/?deletion=complete');
+  },
   import: async (event) => {
+    const checkedAt = Math.floor(Date.now() / 1000);
     if (!preview(event)) failRequest(event, 404, 'Page unavailable.');
     const member = await documentMember(event);
     if (!member) failRequest(event, 401, 'Sign in before importing.');
     if (!member.canEdit) failRequest(event, 403, 'You cannot import into this document.');
     const file = await readImportForm(event);
     if (!validRevision(file.revision)) failRequest(event, 400, 'Reopen the saved document before importing.');
-    const status = (await submit(event, member.subject, file))?.status;
+    const status = (await submit(event, member.subject, file, checkedAt))?.status;
     if (status === 409) failRequest(event, 409, 'A newer revision exists. Reopen the saved document before importing.');
     if (status === 400) failRequest(event, 400, 'The file could not be read as Markdown or HTML.');
     if (status === 413) failRequest(event, 413, 'The imported document exceeds the 1 MB limit.');
@@ -68,6 +93,7 @@ export const actions: Actions = {
     redirect(303, '/');
   },
   save: async (event) => {
+    const checkedAt = Math.floor(Date.now() / 1000);
     if (!preview(event)) failRequest(event, 404, 'Page unavailable.');
     const member = await documentMember(event);
     const form = await readEditorForm(event);
@@ -89,7 +115,7 @@ export const actions: Actions = {
     if (!validRevision(revision)) {
       return fail(400, { ...draft, message: 'Reopen the saved document before editing.' });
     }
-    const response = await submit(event, member.subject, draft);
+    const response = await submit(event, member.subject, draft, checkedAt);
     const status = response?.status;
     if (status === 409) {
       return fail(409, { ...draft, message: 'A newer revision exists. Copy your draft, then reopen the saved document.' });

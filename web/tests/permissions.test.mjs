@@ -13,7 +13,7 @@ const cookieName = '__Host-document-session';
 const dir = resolve(process.env.DOCS_WEB_BUNDLE);
 const api = resolve('../workers/api/build');
 
-test('document permission matrix on built Workers with D1 and fake body storage', async () => {
+test('document permission matrix on built Workers with D1 and fake body storage', { timeout: 30_000 }, async () => {
   const key = randomBytes(32);
   const documents = new Map();
   const members = new Map([
@@ -24,6 +24,10 @@ test('document permission matrix on built Workers with D1 and fake body storage'
   const errorPage = (await readdir(dir)).find(name => name.endsWith('-error.html'));
   let storageRequests = 0;
   let billingDown = false;
+  const closures = [];
+  let failDeletes = false;
+  let failAck = false;
+  let beforePut;
   const mf = new Miniflare(convertV4MiniflareOptions({
     workers: [
       {
@@ -36,7 +40,7 @@ test('document permission matrix on built Workers with D1 and fake body storage'
         compatibilityDate: '2026-12-04',
         compatibilityFlags: ['enable_ctx_exports'],
         bindings: {
-          DOCS_TEST_ENABLED: 'true', DOCS_ORIGIN: origin, CORE_ISSUER: issuer,
+          DATA_LIFECYCLE_ENABLED: 'true', DOCS_TEST_ENABLED: 'true', DOCS_ORIGIN: origin, CORE_ISSUER: issuer,
           CORE_CLIENT_ID: 'matrix', DOCS_COOKIE_KEY: key.toString('base64url'), CF_WEB_ANALYTICS_TOKEN: '0'.repeat(32)
         },
         serviceBindings: {
@@ -68,18 +72,52 @@ test('document permission matrix on built Workers with D1 and fake body storage'
         ],
         compatibilityDate: '2026-12-04',
         bindings: {
+          DATA_LIFECYCLE_ENABLED: 'true', ACCOUNT_CLOSURE_CONSUMER_KEY: 'fixture-consumer',
           DOCS_TEST_ENABLED: 'true', CORE_ISSUER: issuer, TEST_LANE: 'docsperm',
           KOFRA_ENDPOINT: storageOrigin, KOFRA_REGION: 'test', KOFRA_BUCKET: 'fixture',
           KOFRA_ACCESS_KEY_ID: 'fixture-id', KOFRA_SECRET_ACCESS_KEY: 'fixture-secret'
         },
         d1Databases: { DOCUMENTS_DB: 'docs-permission-matrix' },
+        serviceBindings: {
+          CORE_CLOSURES: async request => {
+            assert.equal(request.headers.get('authorization'), 'Bearer fixture-consumer');
+            const path = new URL(request.url).pathname;
+            if (request.method === 'GET') {
+              assert.equal(path, '/api/account-closures');
+              return Response.json({ closures });
+            }
+            assert.equal(path, '/api/account-closures/ack');
+            if (failAck) return new Response(null, { status: 503 });
+            const id = new URLSearchParams(await request.text()).get('id');
+            assert.equal(closures[0]?.id, id);
+            closures.shift();
+            return new Response(null, { status: 204 });
+          }
+        },
         outboundService: async request => {
           const url = new URL(request.url);
           assert.equal(url.origin, storageOrigin);
           storageRequests += 1;
           if (request.method === 'PUT') {
+            await beforePut?.();
             documents.set(url.pathname, await request.text());
             return new Response(null, { status: 200 });
+          }
+          if (request.method === 'DELETE') {
+            if (failDeletes) return new Response(null, { status: 503 });
+            documents.delete(url.pathname);
+            return new Response(null, { status: 204 });
+          }
+          if (url.searchParams.get('list-type') === '2') {
+            const prefix = '/fixture/' + url.searchParams.get('prefix');
+            const limit = Number(url.searchParams.get('max-keys'));
+            const after = url.searchParams.get('continuation-token') ?? '';
+            const keys = [...documents.keys()].filter(key => key.startsWith(prefix) && key > after).sort();
+            const values = keys.slice(0, limit);
+            const truncated = values.length < keys.length;
+            const next = truncated ? `<NextContinuationToken>${values.at(-1)}</NextContinuationToken>` : '';
+            const contents = values.map(value => `<Contents><Key>${value.slice('/fixture/'.length)}</Key><LastModified>2020-01-01T00:00:00Z</LastModified><ETag>fixture</ETag><Size>1</Size></Contents>`).join('');
+            return new Response(`<ListBucketResult><IsTruncated>${truncated}</IsTruncated>${next}${contents}</ListBucketResult>`);
           }
           assert.equal(request.method, 'GET');
           return documents.has(url.pathname)
@@ -132,7 +170,8 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     const db = await mf.getD1Database('DOCUMENTS_DB', 'api');
     const migration = async name => {
       const sql = await readFile(new URL(`../../workers/api/migrations/${name}`, import.meta.url), 'utf8');
-      await db.batch(sql.replace(/^--.*$/gm, '').split(';').filter(part => part.trim()).map(part => db.prepare(part)));
+      const statements = sql.replace(/^--.*$/gm, '').split(/;(?=\s*(?:CREATE|INSERT|DROP|ALTER|$))/i);
+      await db.batch(statements.filter(part => part.trim()).map(part => db.prepare(part)));
     };
     await migration('0001_documents.sql');
     // Simulate a saved document from before document IDs were introduced.
@@ -141,6 +180,7 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     await db.prepare('INSERT INTO documents (owner, revision) VALUES (?, ?)').bind(ownerKey, id).run();
     documents.set(`/fixture/lanes/docsperm/docs/${ownerKey}/${id}`, 'Confidential fixture v1');
     await migration('0002_document_ids.sql');
+    await migration('0003_data_lifecycle.sql');
 
     const owner = await cookie('owner');
     const other = await cookie('other');
@@ -261,6 +301,105 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     const megabyte = '# Large fixture\n\n'.padEnd(1_000_000, 'x');
     await call(importPath, owner, 303, upload('large.md', megabyte, await revision()));
     assert.equal((await call(download, owner, 200)).text, megabyte);
+    const currentRevision = await revision();
+    const member = owner;
+    const foreign = other;
+    const target = id;
+    const lane = 'docsperm';
+
+    const prefix = `/fixture/lanes/${lane}/docs/${ownerKey}/`;
+    const controlOwner = createHash('sha256').update(issuer).update('\0').update('other').digest('hex');
+    const controlRevision = await db.prepare('SELECT revision FROM documents WHERE owner = ?').bind(controlOwner).first('revision');
+    const controlKey = `/fixture/lanes/${lane}/docs/${controlOwner}/${controlRevision}`;
+    const controlBody = documents.get(controlKey);
+    assert.ok(controlBody, 'The control member has a saved object');
+    const countObjects = () => [...documents.keys()].filter(key => key.startsWith(prefix)).length;
+    const verifyEmpty = async () => {
+      assert.equal(countObjects(), 0);
+      assert.equal(documents.get(controlKey), controlBody, 'Keep the control member’s saved object');
+      for (const table of ['documents', 'retained_versions', 'erasures']) {
+        assert.equal(await db.prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE owner = ?`).bind(ownerKey).first('count'), 0);
+      }
+    };
+    const apiWorker = await mf.getWorker('api');
+    const tick = () => apiWorker.scheduled({ cron: '*/5 * * * *' });
+    const tracked = await db.prepare('SELECT revision FROM retained_versions WHERE owner = ?').bind(ownerKey).first('revision');
+    assert.ok(tracked);
+    documents.set(`/fixture/lanes/${lane}/docs/!malformed`, 'Malformed fixture key');
+    const orphan = prefix + randomUUID();
+    documents.set(orphan, 'Legacy unpublished fixture');
+    await db.prepare('UPDATE retained_versions SET expires = 1 WHERE owner = ? AND revision = ?').bind(ownerKey, tracked).run();
+    await tick();
+    assert.ok(!documents.has(prefix + tracked), 'Expired superseded revision is gone');
+    assert.ok(!documents.has(orphan), 'Legacy orphan is gone');
+    assert.ok(documents.has(prefix + currentRevision), 'Keep the current revision regardless of age');
+
+    const beforeFailure = countObjects();
+    await db.prepare("CREATE TRIGGER fixture_abort BEFORE UPDATE ON documents BEGIN SELECT RAISE(ABORT, 'fixture interruption'); END").run();
+    await call(save, member, 503, { body: 'Failed publish', revision: currentRevision });
+    await db.prepare('DROP TRIGGER fixture_abort').run();
+    assert.equal(countObjects(), beforeFailure + 1, 'The failed save left an object after PUT');
+    const remove = `/?/delete&document=${target}`;
+    const confirm = { revision: currentRevision, confirm: 'yes' };
+    await call(remove, foreign, 404, confirm);
+    assert.equal(countObjects(), beforeFailure + 1, 'Cross-member deletion cannot touch the prefix');
+    // Exceed the first LIST page and interrupt deletion before the first DELETE.
+    for (let i = 0; i < 21; i++) documents.set(prefix + randomUUID(), 'Unpublished fixture');
+    failDeletes = true;
+    await call(remove, member, 503, confirm);
+    failDeletes = false;
+    await tick();
+    await tick();
+    await verifyEmpty();
+    assert.equal(await db.prepare('SELECT COUNT(*) AS count FROM documents').first('count'), 1);
+
+    await call('/?/save', member, 303, { body: 'Delete synchronously', revision: '' });
+    const recreated = await db.prepare('SELECT id, revision FROM documents WHERE owner = ?').bind(ownerKey).first();
+    const deleted = await call(`/?/delete&document=${recreated.id}`, member, 303, { revision: recreated.revision, confirm: 'yes' });
+    assert.equal(deleted.response.headers.get('location'), '/?deletion=complete');
+    await verifyEmpty();
+
+    await call('/?/save', member, 303, { body: 'Delete with in-flight save', revision: '' });
+    const active = await db.prepare('SELECT id, revision FROM documents WHERE owner = ?').bind(ownerKey).first();
+    const started = Promise.withResolvers();
+    const finishPut = Promise.withResolvers();
+    beforePut = async () => {
+      started.resolve();
+      await finishPut.promise;
+    };
+    const saving = call(`/?/save&document=${active.id}`, member, 404, { body: 'In-flight save', revision: active.revision });
+    await Promise.race([started.promise, saving.then(() => assert.fail('Save never reached Kofra PUT'))]);
+    try {
+      const requested = await call(`/?/delete&document=${active.id}`, member, 303, { revision: active.revision, confirm: 'yes' });
+      assert.equal(requested.response.headers.get('location'), '/?deletion=requested');
+      assert.equal(countObjects(), 1, 'Delete must wait for the pending PUT');
+    } finally {
+      beforePut = undefined;
+      finishPut.resolve();
+      await saving;
+    }
+    await tick();
+    await verifyEmpty();
+
+    await call('/?/save', member, 303, { body: 'New closure data', revision: '' });
+    documents.set(prefix + randomUUID(), 'Interrupted before the metadata update');
+    members.delete('owner');
+    const closure = { id: 'a'.repeat(43), sub: 'owner', closed_at: Math.floor(Date.now() / 1000) };
+    closures.push(closure);
+    await tick();
+    assert.equal(closures.length, 1, 'Keep the delivery during the write grace period');
+    assert.ok(countObjects() > 0, 'Keep stored objects during the write grace period');
+    closure.closed_at -= 300;
+    failAck = true;
+    await tick();
+    await verifyEmpty();
+    assert.equal(closures.length, 1, 'Failed ACK leaves the delivery available');
+    failAck = false;
+    await tick();
+    await verifyEmpty();
+    assert.equal(closures.length, 0, 'Delivery is acknowledged only after deletion');
+    await call(download, owner, 401);
+
   } finally {
     await mf.dispose();
   }

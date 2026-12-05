@@ -16,10 +16,12 @@ export interface DocumentWrite extends Draft {
 
 export type DownloadFormat = 'md' | 'html' | 'txt';
 
-type Operation = { save: DocumentWrite } | { download: DownloadFormat };
+type Operation = { save: DocumentWrite; checkedAt: number } | { download: DownloadFormat }
+  | { remove: string; checkedAt: number };
 
 export async function documentRequest(event: RequestEvent, subject: string, operation?: Operation) {
   const save = operation && 'save' in operation ? operation.save : undefined;
+  const remove = operation && 'remove' in operation ? operation.remove : undefined;
   const download = operation && 'download' in operation ? operation.download : undefined;
   const binding = event.locals.env.DOCUMENTS;
   if (!binding) failRequest(event, 503, 'The editor is temporarily unavailable.');
@@ -32,11 +34,13 @@ export async function documentRequest(event: RequestEvent, subject: string, oper
     failRequest(event, 404, 'Document unavailable.');
   }
   if (targets.length) headers.set('x-document-id', targets[0]);
-  if (save?.revision) headers.set('if-match', save.revision);
+  if (operation && 'checkedAt' in operation) headers.set('x-write-checked-at', String(operation.checkedAt));
+  const revision = remove ?? save?.revision;
+  if (revision) headers.set('if-match', revision);
   if (save?.format) headers.set('x-document-import', save.format);
   if (download) headers.set('x-document-export', download);
   return binding.fetch('https://documents.internal/document', {
-    headers, method: save ? 'PUT' : 'GET', body: save?.body
+    headers, method: remove ? 'DELETE' : save ? 'PUT' : 'GET', body: save?.body
   });
 }
 

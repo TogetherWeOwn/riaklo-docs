@@ -1,7 +1,6 @@
 <script lang="ts">
-  import { enhance } from '$app/forms';
-  import type { SubmitFunction } from '@sveltejs/kit';
-  import type { Document } from '$lib/server/document';
+  import { enhance, type SubmitFunction } from '$app/forms';
+  import type { Document } from '#lib/server/document.ts';
   import type { PageProps } from './$types';
 
   let { data, form }: PageProps = $props();
@@ -80,6 +79,21 @@
       </button>
       {#if edited || form?.message}<p>Save your changes or reopen the saved document before importing.</p>{/if}
     </form>
+  {/if}
+  {#if data.deletion === 'requested'}
+    <p role="status">Deletion was requested and may take a few minutes.</p>
+  {:else if data.deletion === 'complete'}
+    <p role="status">Saved document deleted.</p>
+  {/if}
+  {#if savedDocument && data.canDelete && !saving}
+    <details>
+      <summary>Delete saved document</summary>
+      <form method="POST" action={`/?/delete&document=${savedDocument.id}`} aria-label="Delete saved document">
+        <input type="hidden" name="revision" value={savedDocument.revision} />
+        <label><input type="checkbox" name="confirm" value="yes" required /> Permanently delete this document and all saved versions.</label>
+        <button type="submit">Delete permanently</button>
+      </form>
+    </details>
   {/if}
   {#if signedIn}
     <form method="POST" action="/auth/signout"><button>Sign out</button></form>
