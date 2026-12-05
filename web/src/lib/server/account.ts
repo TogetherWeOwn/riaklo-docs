@@ -121,7 +121,9 @@ async function coreGet(event: RequestEvent, path: string, token: string) {
       headers: { authorization: `Bearer ${token}`, 'x-request-id': event.locals.requestId }
     });
   } catch {
-    failRequest(event, 503, 'Could not verify document access. Try again.');
+    // The caller decides which failure to report, so a request that is about to
+    // sign out never records a data failure for the other, unused check.
+    return null;
   }
 }
 
@@ -140,8 +142,17 @@ export async function documentMember(event: RequestEvent) {
 
 async function loadMember(event: RequestEvent, subject: string, token: string) {
 
-  const response = await coreGet(event, '/api/v1/account-session', token);
+  const [response, billing] = await Promise.all([
+    coreGet(event, '/api/v1/account-session', token),
+    coreGet(event, '/billing/v1/entitlements', token)
+  ]);
+  const unused = () => void billing?.body?.cancel().catch(() => {});
+  if (!response) {
+    unused();
+    failRequest(event, 503, 'Could not verify document access. Try again.');
+  }
   if (response.status === 401) {
+    unused();
     signOut(event);
     return null;
   }
@@ -156,7 +167,7 @@ async function loadMember(event: RequestEvent, subject: string, token: string) {
     failRequest(event, 503, 'Could not verify your account. Try again.');
   }
 
-  const billing = await coreGet(event, '/billing/v1/entitlements', token);
+  if (!billing) failRequest(event, 503, 'Could not verify document access. Try again.');
   if (billing.status === 401) {
     signOut(event);
     return null;
