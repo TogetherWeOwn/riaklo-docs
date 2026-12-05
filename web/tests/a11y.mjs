@@ -11,10 +11,43 @@ await runEditorAudit(async ({ page, context, open, audit, holdNextSave }) => {
 
   await editor.waitFor();
   await audit('New document');
-  await tabTo(page, editor);
-  await page.keyboard.insertText(draft);
+  const hydration = Promise.withResolvers();
+  const appScripts = url => url.pathname.startsWith('/_app/') && url.pathname.endsWith('.js');
+  await page.route(appScripts, async route => {
+    await hydration.promise;
+    await route.continue();
+  });
+  try {
+    await page.reload({ waitUntil: 'commit' });
+    await editor.waitFor();
+    await tabTo(page, editor);
+    await page.keyboard.insertText(draft);
+  } finally {
+    hydration.resolve();
+  }
   await status.filter({ hasText: /^Unsaved changes$/ }).waitFor();
+  await page.unroute(appScripts);
+  assert.equal(await editor.inputValue(), draft);
   await tabTo(page, create);
+  const createRequest = url => url.search === '?/save';
+  await page.route(createRequest, route => route.continue({
+    url: route.request().url() + '&document=invalid'
+  }), { times: 1 });
+  await page.keyboard.press('Enter');
+  const denied = page.getByRole('alert').filter({ hasText: 'The request could not be completed.' });
+  await denied.waitFor();
+  assert.match(await denied.textContent(), /Request ID [a-f0-9-]{36}/);
+  assert.equal(await editor.inputValue(), draft);
+  await assertFocused(create);
+
+  await page.route(createRequest, route => route.abort('failed'), { times: 1 });
+  await page.keyboard.press('Enter');
+  const failure = page.getByRole('alert').filter({ hasText: 'The save could not be confirmed.' });
+  await failure.waitFor();
+  assert.match(await failure.textContent(), /Create document failed\..*Editor request ID [a-f0-9-]{36}/);
+  assert.equal(await editor.inputValue(), draft);
+  const retry = page.getByRole('button', { name: 'Retry creating document', exact: true });
+  await assertFocused(retry);
   const allowSave = holdNextSave();
   try {
     await page.keyboard.press('Enter');

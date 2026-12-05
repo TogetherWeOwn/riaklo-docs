@@ -7,7 +7,8 @@ import { readOnly, readOnlyMessage } from '#lib/server/release-controls.ts';
 import type { Actions, PageServerLoad, RequestEvent } from './$types';
 
 export const load: PageServerLoad = async (event) => {
-  if (!preview(event)) return { enabled: false, requestId: event.locals.requestId };
+  const { requestId } = event.locals;
+  if (!preview(event)) return { enabled: false, requestId };
   switch (event.url.searchParams.get('signin')) {
     case 'paused':
       failRequest(event, 403, 'Sign-in stopped because new sign-ups are paused. Returning members can try again with their existing account.', 'signin');
@@ -17,15 +18,18 @@ export const load: PageServerLoad = async (event) => {
       failRequest(event, 400, 'Sign-in could not be completed. Try signing in again.', 'signin');
   }
   if (event.locals.deniedSave) {
-    return { enabled: true, ...event.locals.deniedSave, canEdit: false, document: null };
+    return { enabled: true, requestId, ...event.locals.deniedSave, canEdit: false, document: null };
   }
 
-  const member = await documentMember(event);
+  const member = await documentMember(event).catch((problem: unknown) => {
+    if (!isHttpError(problem) || problem.status < 500) throw problem;
+    failRequest(event, 503, 'Could not open the editor. Try again.', 'open');
+  });
   if (!member && event.url.searchParams.has('document')) failRequest(event, 401, 'Sign in before opening a document.');
   if (member && !member.canRead) {
     error(403, {
       message: 'You do not have access to this document.',
-      requestId: event.locals.requestId,
+      requestId,
       canExport: member.canExport
     });
   }
@@ -33,8 +37,10 @@ export const load: PageServerLoad = async (event) => {
   const canEdit = !!member?.canEdit && !frozen;
   const document = member && !event.locals.retrySave ? await readDocument(event, member.subject) : null;
   return {
+    requestId,
     readOnlyMessage: frozen ? readOnlyMessage : undefined,
     enabled: true,
+    signinIssuer: member ? undefined : event.locals.env.CORE_ISSUER,
     signedIn: !!member,
     canViewVersions: document?.canViewVersions ?? false,
     canDelete: canEdit && event.locals.env.DATA_LIFECYCLE_ENABLED === 'true',
