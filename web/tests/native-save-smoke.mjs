@@ -11,8 +11,10 @@ assert.match(sha, /^[a-f\d]{40}$/);
 const session = readFileSync(0, 'utf8').trim();
 assert.match(session, /^[a-zA-Z0-9_-]{43}$/);
 const hash = (body) => createHash('sha256').update(body).digest('hex');
-const editor = (page) => page.getByRole('textbox', { name: 'Document text' });
+const editor = (page) => page.getByRole('textbox', { name: 'Document Markdown' });
 const alert = (page) => page.getByRole('alert');
+const editorForm = (page) => page.getByRole('form', { name: 'Your document' });
+const savePath = (page) => editorForm(page).getAttribute('action');
 
 async function submit(page, path, label, expected) {
   const [response] = await Promise.all([
@@ -25,9 +27,8 @@ async function submit(page, path, label, expected) {
   return id;
 }
 
-const browser = await chromium.launch();
-try {
-  const context = await browser.newContext({ javaScriptEnabled: false });
+async function check(browser, javaScriptEnabled) {
+  const context = await browser.newContext({ javaScriptEnabled });
   await context.addCookies([{ name: '__Host-session', value: session,
     url: issuer, secure: true, httpOnly: true, sameSite: 'Lax' }]);
   const first = await context.newPage();
@@ -37,18 +38,25 @@ try {
 
   const second = await context.newPage();
   await second.goto(origin);
+  if (javaScriptEnabled) {
+    await first.waitForLoadState('networkidle');
+    await second.waitForLoadState('networkidle');
+  }
   const button = await first.getByRole('button', { name: 'Create document', exact: true }).count()
     ? 'Create document' : 'Save changes';
   const winningDraft = 'First tab: Café & rain\n';
   const losingDraft = 'Second tab: independent edit\n';
   await editor(first).fill(winningDraft);
   await editor(second).fill(losingDraft);
-  await submit(first, '/?/save', button, 303);
+  const savedStatus = javaScriptEnabled ? 200 : 303;
+  await submit(first, await savePath(first), button, savedStatus);
   await first.getByRole('status').filter({ hasText: /^Saved$/ }).waitFor();
+  assert.match(await savePath(first), /^\/\?\/save&document=[a-f\d-]{36}$/);
+  assert.notEqual(await editorForm(first).locator('input[name=revision]').inputValue(), await editorForm(second).locator('input[name=revision]').inputValue());
   await first.reload();
   assert.equal(hash(await editor(first).inputValue()), hash(winningDraft));
 
-  const conflictId = await submit(second, '/?/save', button, 409);
+  const conflictId = await submit(second, await savePath(second), button, javaScriptEnabled ? 200 : 409);
   assert.match(conflictId, /^[a-f\d-]{36}$/);
   await alert(second).filter({ hasText: conflictId }).waitFor();
   assert.match(await alert(second).innerText(), /A newer revision exists/);
@@ -58,11 +66,19 @@ try {
   assert.equal(await editor(second).inputValue(), winningDraft);
   const reconciled = winningDraft + losingDraft;
   await editor(second).fill(reconciled);
-  await submit(second, '/?/save', 'Save changes', 303);
+  if (javaScriptEnabled) await second.waitForLoadState('networkidle');
+  await submit(second, await savePath(second), 'Save changes', savedStatus);
   await second.getByRole('status').filter({ hasText: /^Saved$/ }).waitFor();
   await first.reload();
   assert.equal(hash(await editor(first).inputValue()), hash(reconciled));
-  console.log(JSON.stringify({ origin, sha, conflictId, confirmedSha256: hash(reconciled), result: 'pass' }));
+  console.log(JSON.stringify({ origin, sha, javaScriptEnabled, conflictId, confirmedSha256: hash(reconciled), result: 'pass' }));
+  await context.close();
+}
+
+const browser = await chromium.launch();
+try {
+  await check(browser, true);
+  await check(browser, false);
 } finally {
   await browser.close();
 }

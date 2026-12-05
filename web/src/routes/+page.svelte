@@ -1,9 +1,38 @@
 <script lang="ts">
+  import { enhance } from '$app/forms';
+  import type { SubmitFunction } from '@sveltejs/kit';
+  import type { Document } from '$lib/server/document';
   import type { PageProps } from './$types';
 
   let { data, form }: PageProps = $props();
-  const savedDocument = $derived(data.document || null);
+  let confirmed = $state.raw<{ data: PageProps['data']; document: Document }>();
+  const deniedSave = $derived(form?.deniedSave);
+  const signedIn = $derived(deniedSave?.signedIn ?? data.signedIn);
+  const canEdit = $derived(!deniedSave && data.canEdit);
+  const canExport = $derived(deniedSave?.canExport ?? data.canExport);
+  const savedDocument = $derived(deniedSave ? null : confirmed?.data === data ? confirmed.document : data.document);
   let edited = $state(false);
+  let saving = $state(false);
+
+  const save: SubmitFunction = ({ formData, cancel }) => {
+    if (saving || !canEdit) return cancel();
+    const body = String(formData.get('body') ?? '').replaceAll('\r\n', '\n');
+    const submittedData = data;
+    formData.set('confirmation', 'inline');
+    saving = true;
+    return async ({ result, update }) => {
+      try {
+        if (result.type === 'success' && result.data?.savedHead) {
+          const { id, revision } = result.data.savedHead as Pick<Document, 'id' | 'revision'>;
+          confirmed = { data: submittedData, document: { id, revision, body } };
+          edited = false;
+        }
+        await update({ invalidateAll: false, reset: false });
+      } finally {
+        saving = false;
+      }
+    };
+  };
   const exportLink = $derived(savedDocument ? `&document=${savedDocument.id}` : '');
 </script>
 
@@ -13,46 +42,46 @@
 {#if !data.enabled}
   <p>The editor is currently unavailable. Request ID <code>{data.requestId}</code></p>
 {:else}
-  {#if !data.signedIn}
+  {#if !signedIn}
     <form method="POST" action="/auth/start"><button>Sign in</button></form>
   {/if}
-  {#if data.signedIn || form?.message}
-    <form method="POST" action={savedDocument ? `/?/save&document=${savedDocument.id}` : '/?/save'} aria-labelledby="editor-heading">
+  {#if signedIn || form?.message}
+    <form method="POST" action={savedDocument ? `/?/save&document=${savedDocument.id}` : '/?/save'} aria-labelledby="editor-heading" use:enhance={save}>
       <label for="document">Document Markdown</label>
-      <textarea id="document" name="body" rows="16" spellcheck="true" readonly={!data.canEdit}
+      <textarea id="document" name="body" rows="16" spellcheck="true" readonly={!canEdit || saving}
         value={form?.body ?? savedDocument?.body ?? ''}
         oninput={(event) => edited = event.currentTarget.value !== (savedDocument?.body ?? '')}></textarea>
       <input type="hidden" name="revision" value={form?.revision ?? savedDocument?.revision ?? ''} />
       {#if form?.message}
         <p role="alert">{form.message} Request ID <code>{form.requestId}</code></p>
       {:else}
-        <p role="status">{edited ? 'Unsaved changes' : savedDocument ? 'Saved' : ''}</p>
+        <p role="status">{saving ? 'Saving…' : edited ? 'Unsaved changes' : savedDocument ? 'Saved' : ''}</p>
       {/if}
       <div class="actions">
-        {#if data.canEdit}<button type="submit">{savedDocument ? 'Save changes' : 'Create document'}</button>{/if}
-        {#if data.canExport && (savedDocument || form?.message)}
+        {#if canEdit}<button type="submit" disabled={saving}>{savedDocument ? 'Save changes' : 'Create document'}</button>{/if}
+        {#if canExport && (savedDocument || form?.message)}
           <a href={`/export?format=txt${exportLink}`} download>Export text</a>
           <a href={`/export?format=md${exportLink}`} download>Export Markdown</a>
           <a href={`/export?format=html${exportLink}`} download>Export HTML</a>
         {/if}
-        {#if form?.message && data.canEdit}<a href="/">Reopen saved document</a>{/if}
+        {#if form?.message && canEdit}<a href="/" data-sveltekit-reload>Reopen saved document</a>{/if}
       </div>
     </form>
   {/if}
-  {#if data.canEdit}
+  {#if canEdit}
     <form method="POST" enctype="multipart/form-data"
       action={savedDocument ? `/?/import&document=${savedDocument.id}` : '/?/import'}>
       <label for="import-file">Markdown or HTML file (up to 1 MB)</label>
       <input id="import-file" name="file" type="file" aria-describedby="import-format-help" accept=".md,.markdown,.htm,.html" required />
       <p id="import-format-help">HTML imports keep text, links, lists, and basic formatting. Markdown imports display raw HTML as text.</p>
       <input type="hidden" name="revision" value={savedDocument?.revision ?? ''} />
-      <button type="submit" disabled={edited || !!form?.message}>
+      <button type="submit" disabled={saving || edited || !!form?.message}>
         {savedDocument ? 'Replace with imported file' : 'Import document'}
       </button>
       {#if edited || form?.message}<p>Save your changes or reopen the saved document before importing.</p>{/if}
     </form>
   {/if}
-  {#if data.signedIn}
+  {#if signedIn}
     <form method="POST" action="/auth/signout"><button>Sign out</button></form>
   {/if}
 {/if}
