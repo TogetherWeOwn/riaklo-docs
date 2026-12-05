@@ -31,7 +31,7 @@ export async function documentRequest(event: RequestEvent, subject: string, oper
   });
   const targets = event.url.searchParams.getAll('document');
   if (targets.length && (targets.length !== 1 || !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(targets[0]))) {
-    failRequest(event, 404, 'Document unavailable.');
+    failRequest(event, 403, 'You do not have access to this document.');
   }
   if (targets.length) headers.set('x-document-id', targets[0]);
   if (operation && 'checkedAt' in operation) headers.set('x-write-checked-at', String(operation.checkedAt));
@@ -39,9 +39,13 @@ export async function documentRequest(event: RequestEvent, subject: string, oper
   if (revision) headers.set('if-match', revision);
   if (save?.format) headers.set('x-document-import', save.format);
   if (download) headers.set('x-document-export', download);
-  return binding.fetch('https://documents.internal/document', {
+  const response = await binding.fetch('https://documents.internal/document', {
     headers, method: remove ? 'DELETE' : save ? 'PUT' : 'GET', body: save?.body
   });
+  if (targets.length && response.status === 404) {
+    failRequest(event, 403, 'You do not have access to this document.');
+  }
+  return response;
 }
 
 export async function readDocument(event: RequestEvent, subject: string) {

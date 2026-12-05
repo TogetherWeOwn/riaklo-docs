@@ -269,8 +269,8 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     const beforeDenials = storageRequests;
     const absent = randomUUID();
     for (const [path, form] of [[document], [save, { ...draft, body: 'foreign edit' }], ...downloads.map(path => [path])]) {
-      const crossMember = await call(path, other, 404, form);
-      const nonexistent = await call(path.replace(id, absent), other, 404, form);
+      const crossMember = await call(path, other, 403, form);
+      const nonexistent = await call(path.replace(id, absent), other, 403, form);
       assert.equal(crossMember.text, nonexistent.text, 'Foreign and missing IDs must look alike');
       await call(path, null, 401, form);
       await call(path, revoked, 401, form);
@@ -328,7 +328,7 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     assert.ok(!html.includes('cloudflareinsights.com'));
     assert.equal((await call(downloads[2], owner, 200)).text, 'Café\n\nKeep this.\n');
     const beforeImports = storageRequests;
-    await call(importPath, other, 404, upload('fixture.html', unsafe, latestRevision));
+    await call(importPath, other, 403, upload('fixture.html', unsafe, latestRevision));
     await call(importPath, null, 401, upload('fixture.html', unsafe, latestRevision));
     await call(importPath, unentitled, 403, upload('fixture.html', unsafe, latestRevision));
     await call(importPath, owner, 400, upload('invalid.md', Uint8Array.of(0xff), latestRevision));
@@ -401,7 +401,7 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     assert.equal(countObjects(), beforeFailure + 1, 'The failed save left an object after PUT');
     const remove = `/?/delete&document=${target}`;
     const confirm = { revision: currentRevision, confirm: 'yes' };
-    await call(remove, foreign, 404, confirm);
+    await call(remove, foreign, 403, confirm);
     assert.equal(countObjects(), beforeFailure + 1, 'Cross-member deletion cannot touch the prefix');
     // Exceed the first LIST page and interrupt deletion before the first DELETE.
     for (let i = 0; i < 21; i++) documents.set(prefix + randomUUID(), 'Unpublished fixture');
@@ -427,7 +427,7 @@ test('document permission matrix on built Workers with D1 and fake body storage'
       started.resolve();
       await finishPut.promise;
     };
-    const saving = call(`/?/save&document=${active.id}`, member, 404, { body: 'In-flight save', revision: active.revision });
+    const saving = call(`/?/save&document=${active.id}`, member, 403, { body: 'In-flight save', revision: active.revision });
     await Promise.race([started.promise, saving.then(() => assert.fail('Save never reached Kofra PUT'))]);
     try {
       const requested = await call(`/?/delete&document=${active.id}`, member, 303, { revision: active.revision, confirm: 'yes' });
