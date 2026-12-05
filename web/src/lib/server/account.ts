@@ -1,7 +1,7 @@
 import {
   Configuration, None, buildAuthorizationUrl, calculatePKCECodeChallenge,
   randomNonce, randomPKCECodeVerifier, randomState, authorizationCodeGrant,
-  enableNonRepudiationChecks, fetchUserInfo, customFetch, ResponseBodyError, WWWAuthenticateChallengeError
+  enableNonRepudiationChecks, fetchUserInfo, customFetch
 } from 'openid-client';
 import { base64url, EncryptJWT, jwtDecrypt } from 'jose';
 import type { RequestEvent } from '@sveltejs/kit';
@@ -11,13 +11,18 @@ const flowCookie = '__Host-document-signin';
 const sessionCookie = '__Host-document-session';
 const cookieOptions = { path: '/', httpOnly: true, secure: true, sameSite: 'lax' } as const;
 
-function core(event: RequestEvent) {
+function coreService(event: RequestEvent) {
   const issuer = event.locals.env.CORE_ISSUER;
   const client = event.locals.env.CORE_CLIENT_ID;
   const binding = event.locals.env.CORE_AUTH;
   if (!binding || !issuer || !/^https:\/\/[a-z\d.-]+\.workers\.dev$/.test(issuer) || !client) {
     failRequest(event, 503, 'Sign-in is temporarily unavailable.');
   }
+  return { issuer, client, binding };
+}
+
+function core(event: RequestEvent) {
+  const { issuer, client, binding } = coreService(event);
   // The core issuer exposes these endpoints in its OIDC discovery document.
   const config = new Configuration({
     issuer,
@@ -102,17 +107,61 @@ export function signOut(event: RequestEvent) {
   event.cookies.delete(sessionCookie, cookieOptions);
 }
 
-export async function signedInSubject(event: RequestEvent) {
+async function coreGet(event: RequestEvent, path: string, token: string) {
+  const { issuer, binding } = coreService(event);
+  try {
+    return await binding.fetch(issuer + path, {
+      method: 'GET',
+      redirect: 'manual',
+      headers: { authorization: `Bearer ${token}`, 'x-request-id': event.locals.requestId }
+    });
+  } catch {
+    failRequest(event, 503, 'Could not verify document access. Try again.');
+  }
+}
+
+export async function documentMember(event: RequestEvent) {
   const session = await unseal(event, sessionCookie);
   if (typeof session?.subject !== 'string' || typeof session.token !== 'string') return null;
-  try {
-    const member = await fetchUserInfo(core(event), session.token, session.subject);
-    return member.sub;
-  } catch (problem) {
-    if ((problem instanceof ResponseBodyError || problem instanceof WWWAuthenticateChallengeError) && problem.status === 401) {
-      signOut(event);
-      return null;
-    }
+
+  const response = await coreGet(event, '/api/v1/account-session', session.token);
+  if (response.status === 401) {
+    signOut(event);
+    return null;
+  }
+  if (!response.ok) failRequest(event, 503, 'Could not verify your account. Try again.');
+  const member = await response.json().catch(() => null) as {
+    sub?: unknown; account_id?: unknown; delete_after?: unknown;
+  } | null;
+  const deadline = member?.delete_after;
+  if (!member || typeof member.sub !== 'string' || !member.sub || member.sub !== session.subject ||
+      typeof member.account_id !== 'string' || !member.account_id ||
+      (deadline !== null && (typeof deadline !== 'number' || !Number.isSafeInteger(deadline) || deadline <= 0))) {
     failRequest(event, 503, 'Could not verify your account. Try again.');
   }
+
+  const billing = await coreGet(event, '/billing/v1/entitlements', session.token);
+  if (billing.status === 401) {
+    signOut(event);
+    return null;
+  }
+  if (!billing.ok) failRequest(event, 503, 'Could not verify document access. Try again.');
+  const entitlements = await billing.json().catch(() => null) as {
+    account_id?: unknown; apps?: unknown; export_apps?: unknown;
+  } | null;
+  if (entitlements?.account_id !== member.account_id || !appList(entitlements.apps) ||
+      !appList(entitlements.export_apps)) {
+    failRequest(event, 503, 'Could not verify document access. Try again.');
+  }
+  const canRead = entitlements.apps.includes('docs');
+  return {
+    subject: member.sub,
+    canRead,
+    canEdit: canRead && deadline === null,
+    canExport: entitlements.export_apps.includes('docs')
+  };
+}
+
+function appList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(app => typeof app === 'string');
 }

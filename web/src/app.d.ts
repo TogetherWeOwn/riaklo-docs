@@ -2,8 +2,12 @@ import type { WorkerEnv } from '#lib/server/platform.ts';
 
 declare global {
   namespace App {
-    interface Error { message: string; requestId: string }
-    interface Locals { requestId: string; env: WorkerEnv }
+    interface Error { message: string; requestId: string; canExport?: boolean }
+    interface Locals {
+      env: WorkerEnv;
+      requestId: string;
+      deniedSave?: { signedIn: boolean; canExport: boolean };
+    }
   }
 }
 

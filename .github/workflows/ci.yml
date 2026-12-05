@@ -47,8 +47,17 @@ jobs:
       - run: cargo install worker-build --version 0.9.0 --locked
       - run: worker-build --release -- --locked
         working-directory: workers/api
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: docs-api-worker
+          path: |
+            workers/api/build/index.js
+            workers/api/build/index_bg.wasm
+          if-no-files-found: error
+          retention-days: 1
 
   web:
+    needs: rust
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -98,4 +107,10 @@ jobs:
             npm ci --no-audit --no-fund
       - run: npm run check
       - run: npm run build
-      - run: npx --no-install wrangler deploy --config wrangler.toml --dry-run
+      - run: npx --no-install wrangler deploy --config wrangler.toml --dry-run --outdir "$RUNNER_TEMP/docs-web-worker"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: docs-api-worker
+          path: workers/api/build
+      - name: Exercise document permissions with D1 and fake body storage
+        run: DOCS_WEB_BUNDLE="$RUNNER_TEMP/docs-web-worker" node --test tests/permissions.test.mjs
