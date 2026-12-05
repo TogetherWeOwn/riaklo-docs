@@ -1,4 +1,4 @@
-import type { RequestEvent } from '@sveltejs/kit';
+import { isHttpError, type RequestEvent } from '@sveltejs/kit';
 import { failRequest } from './platform';
 
 export interface Draft {
@@ -54,9 +54,14 @@ export async function documentRequest(event: RequestEvent, subject: string, oper
 }
 
 export async function readDocument(event: RequestEvent, subject: string) {
-  const response = await documentRequest(event, subject);
+  const response = await documentRequest(event, subject).catch((problem) => {
+    if (isHttpError(problem)) throw problem;
+    failRequest(event, 503, 'Could not open the saved document. Try again.', 'open');
+  });
   if (response.status === 404) failRequest(event, 404, 'Document unavailable.');
-  if (!response.ok) failRequest(event, 503, 'Could not open the saved document. Try again.');
-  const document = await response.json() as Document | null;
+  if (!response.ok) failRequest(event, 503, 'Could not open the saved document. Try again.', 'open');
+  const document = await response.json().catch(() => {
+    failRequest(event, 503, 'Could not read the saved document.', 'open');
+  }) as Document | null;
   return document && { ...document, canViewVersions: response.headers.get('x-version-history') === 'true' };
 }

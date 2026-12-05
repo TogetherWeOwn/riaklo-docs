@@ -26,6 +26,8 @@ enabled = true
 APP_NAME = "Riaklo Docs"
 DOCS_TEST_ENABLED = "false"
 DATA_LIFECYCLE_ENABLED = "false"
+DOCS_ENROLLMENT_PAUSED = "false"
+DOCS_READ_ONLY = "false"
 RELIABILITY_SIGNALS_ENABLED = "false"
 SUPPORT_INTAKE_ENABLED = "false"
 
@@ -45,6 +47,8 @@ APP_NAME = "Riaklo Docs"
 DOCS_ORIGIN = "https://docs.riaklo.com"
 DOCS_TEST_ENABLED = "false"
 DATA_LIFECYCLE_ENABLED = "false"
+DOCS_ENROLLMENT_PAUSED = "false"
+DOCS_READ_ONLY = "false"
 RELIABILITY_SIGNALS_ENABLED = "false"
 SUPPORT_INTAKE_ENABLED = "false"
 

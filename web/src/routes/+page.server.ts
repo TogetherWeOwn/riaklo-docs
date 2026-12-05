@@ -3,12 +3,18 @@ import { maxDocumentBytes, readEditorForm, readImportForm } from '#lib/server/fo
 import { documentMember } from '#lib/server/account.ts';
 import { documentRequest, readDocument, type DocumentWrite } from '#lib/server/document.ts';
 import { failRequest, preview } from '#lib/server/platform.ts';
+import { readOnly, readOnlyMessage } from '#lib/server/release-controls.ts';
 import type { Actions, PageServerLoad, RequestEvent } from './$types';
 
 export const load: PageServerLoad = async (event) => {
   if (!preview(event)) return { enabled: false, requestId: event.locals.requestId };
-  if (event.url.searchParams.get('signin') === 'failed') {
-    failRequest(event, 400, 'Sign-in could not be completed. Return to the editor and try again.');
+  switch (event.url.searchParams.get('signin')) {
+    case 'paused':
+      failRequest(event, 403, 'Sign-in stopped because new sign-ups are paused. Returning members can try again with their existing account.', 'signin');
+    case 'start':
+      failRequest(event, 503, 'Sign-in is temporarily unavailable. Try signing in again.', 'signin');
+    case 'failed':
+      failRequest(event, 400, 'Sign-in could not be completed. Try signing in again.', 'signin');
   }
   if (event.locals.deniedSave) {
     return { enabled: true, ...event.locals.deniedSave, canEdit: false, document: null };
@@ -23,14 +29,17 @@ export const load: PageServerLoad = async (event) => {
       canExport: member.canExport
     });
   }
+  const frozen = !!member && readOnly(event);
+  const canEdit = !!member?.canEdit && !frozen;
   const document = member ? await readDocument(event, member.subject) : null;
   return {
+    readOnlyMessage: frozen ? readOnlyMessage : undefined,
     enabled: true,
     signedIn: !!member,
     canViewVersions: document?.canViewVersions ?? false,
-    canDelete: member?.canEdit && event.locals.env.DATA_LIFECYCLE_ENABLED === 'true',
+    canDelete: canEdit && event.locals.env.DATA_LIFECYCLE_ENABLED === 'true',
     deletion: member ? event.url.searchParams.get('deletion') : null,
-    canEdit: member?.canEdit ?? false,
+    canEdit,
     canExport: member?.canExport ?? false,
     document
   };
@@ -66,6 +75,7 @@ export const actions: Actions = {
     if (!member) failRequest(event, 401, 'Sign in before deleting.');
     if (event.locals.env.DATA_LIFECYCLE_ENABLED !== 'true') failRequest(event, 404, 'Deletion is unavailable.');
     if (!member.canEdit) failRequest(event, 403, 'You cannot delete this document.');
+    if (readOnly(event)) failRequest(event, 423, readOnlyMessage);
     const form = await readEditorForm(event);
     const revision = form.get('revision');
     if (!isUuid(revision) || form.get('confirm') !== 'yes') {
@@ -84,6 +94,7 @@ export const actions: Actions = {
     const member = await documentMember(event);
     if (!member) failRequest(event, 401, 'Sign in before importing.');
     if (!member.canEdit) failRequest(event, 403, 'You cannot import into this document.');
+    if (readOnly(event)) failRequest(event, 423, readOnlyMessage);
     const file = await readImportForm(event);
     if (!validRevision(file.revision)) failRequest(event, 400, 'Reopen the saved document before importing.');
     const status = (await submit(event, member.subject, file, checkedAt))?.status;
@@ -102,7 +113,7 @@ export const actions: Actions = {
     const body = (form.get('body') ?? '').replaceAll('\r\n', '\n');
     const revision = form.get('revision') ?? '';
     const draft = {
-      body, revision, requestId: event.locals.requestId,
+      body, revision, requestId: event.locals.requestId, retrySave: false,
       deniedSave: undefined as typeof event.locals.deniedSave
     };
     if (!member?.canEdit) {
@@ -111,6 +122,7 @@ export const actions: Actions = {
       if (!member) return fail(401, { ...denied, message: 'Sign in again before saving. Copy your draft first.' });
       return fail(403, { ...denied, message: 'You cannot save this document. Copy your draft to keep your changes.' });
     }
+    if (readOnly(event)) return fail(423, { ...draft, message: readOnlyMessage });
     if (new TextEncoder().encode(body).length > maxDocumentBytes) {
       return fail(413, { ...draft, message: 'The document is over 1 MB. Shorten it and try again.' });
     }
@@ -129,7 +141,7 @@ export const actions: Actions = {
       return fail(status, { ...draft, message: 'Reopen the saved document and submit UTF-8 text up to 1 MB.' });
     }
     if (!response || status !== 200) {
-      return fail(503, { ...draft, message: 'Save could not be confirmed. Try again or reopen the saved document.' });
+      return fail(503, { ...draft, retrySave: true, message: 'Save could not be confirmed. Try again or reopen the saved document.' });
     }
     if (form.get('confirmation') === 'inline') {
       try {

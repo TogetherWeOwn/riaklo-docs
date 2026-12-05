@@ -48,6 +48,7 @@
   {#if !signedIn}
     <form method="POST" action="/auth/start"><button>Sign in</button></form>
   {/if}
+  {#if data.readOnlyMessage}<p>{data.readOnlyMessage}</p>{/if}
   {#if signedIn || form?.message}
     <form method="POST" action={savedDocument ? `/?/save&document=${savedDocument.id}` : '/?/save'} aria-labelledby="editor-heading" use:enhance={save}>
       <label for="document">Document Markdown</label>
@@ -56,9 +57,9 @@
         oninput={(event) => edited = event.currentTarget.value !== (savedDocument?.body ?? '')}></textarea>
       <input type="hidden" name="revision" value={form?.revision ?? savedDocument?.revision ?? ''} />
       <p class="feedback" role="status">{saveStatus}</p>
-      <p class="feedback" role="alert">{#if form?.message}{form.message} Request ID <code>{form.requestId}</code>{/if}</p>
+      <p class="feedback" role="alert">{#if form?.message}{form.revision ? 'Save failed.' : 'Create document failed.'} {form.message} Request ID <code>{form.requestId}</code>{/if}</p>
       <div class="actions">
-        {#if canEdit}<button type="submit" aria-disabled={saving}>{savedDocument ? 'Save changes' : 'Create document'}</button>{/if}
+        {#if canEdit}<button type="submit" aria-disabled={saving}>{form?.retrySave ? (form.revision ? 'Retry save' : 'Retry creating document') : savedDocument ? 'Save changes' : 'Create document'}</button>{/if}
         {#if form?.message && canEdit}<a href="/" data-sveltekit-reload>Reopen saved document</a>{/if}
       </div>
       {#if canExport && (savedDocument || form?.message)}
