@@ -2,18 +2,20 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { EncryptJWT } from 'jose';
 import { convertV4MiniflareOptions, Miniflare, Response } from 'miniflare';
 import { checkBudgets, measureReads } from './read-latency.mjs';
 
-const origin = 'https://ts-riaklo-docslatency-web.example.workers.dev';
-const issuer = 'https://ts-riaklo-docslatency-core.example.workers.dev';
+const origin = 'https://ts-app-docslatency-web.example.workers.dev';
+const issuer = 'https://ts-app-docslatency-core.example.workers.dev';
 const storageOrigin = 'https://storage.example.test';
 const cookieName = '__Host-document-session';
 const lane = 'docslatency';
 const dir = resolve(process.env.DOCS_WEB_BUNDLE);
-const api = resolve('../workers/api/build');
+const workers = fileURLToPath(new URL('../../workers/api/', import.meta.url));
+const api = resolve(workers, 'build');
 const documentCount = 1000;
 const versionCount = 1000;
 const historyPage = 100;
@@ -87,8 +89,9 @@ test('1,000-document history and open latency budget on built Workers', { timeou
 
   try {
     const db = await mf.getD1Database('DOCUMENTS_DB', 'api');
-    for (const name of (await readdir('../workers/api/migrations')).sort()) {
-      const sql = await readFile(`../workers/api/migrations/${name}`, 'utf8');
+    const migrations = resolve(workers, 'migrations');
+    for (const name of (await readdir(migrations)).filter(name => name.endsWith('.sql')).sort()) {
+      const sql = await readFile(resolve(migrations, name), 'utf8');
       const statements = sql.replace(/^--.*$/gm, '').split(/;(?=\s*(?:CREATE|INSERT|UPDATE|DROP|ALTER|$))/i);
       await db.batch(statements.filter(part => part.trim()).map(part => db.prepare(part)));
     }
@@ -112,7 +115,7 @@ test('1,000-document history and open latency budget on built Workers', { timeou
     objects.set(`/fixture/lanes/${lane}/docs/${owner}/${revision}`, body);
 
     // The first history page must stop at the page size instead of reading the member's whole history.
-    const source = await readFile('../workers/api/src/documents/versions.rs', 'utf8');
+    const source = await readFile(resolve(workers, 'src/documents/versions.rs'), 'utf8');
     const historySql = source.match(/const HISTORY: &str = "([^"]+)";/)?.[1];
     assert.ok(historySql, 'versions.rs must define the HISTORY query');
     const page = await db.prepare(historySql).bind(owner, document).all();
