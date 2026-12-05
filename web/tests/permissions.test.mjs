@@ -10,6 +10,7 @@ const origin = 'https://ts-riaklo-docsperm-web.example.workers.dev';
 const issuer = 'https://ts-riaklo-docsperm-core.example.workers.dev';
 const storageOrigin = 'https://storage.example.test';
 const cookieName = '__Host-document-session';
+const releaseRevision = 'a'.repeat(40);
 const dir = resolve(process.env.DOCS_WEB_BUNDLE);
 const api = resolve('../workers/api/build');
 
@@ -41,6 +42,7 @@ test('document permission matrix on built Workers with D1 and fake body storage'
         compatibilityFlags: ['enable_ctx_exports'],
         bindings: {
           DATA_LIFECYCLE_ENABLED: 'true', DOCS_TEST_ENABLED: 'true', DOCS_ORIGIN: origin, CORE_ISSUER: issuer,
+          GIT_SHA: releaseRevision,
           CORE_CLIENT_ID: 'matrix', DOCS_COOKIE_KEY: key.toString('base64url'), CF_WEB_ANALYTICS_TOKEN: '0'.repeat(32)
         },
         serviceBindings: {
@@ -73,7 +75,7 @@ test('document permission matrix on built Workers with D1 and fake body storage'
         compatibilityDate: '2026-12-04',
         bindings: {
           DATA_LIFECYCLE_ENABLED: 'true', ACCOUNT_CLOSURE_CONSUMER_KEY: 'fixture-consumer',
-          DOCS_TEST_ENABLED: 'true', CORE_ISSUER: issuer, TEST_LANE: 'docsperm',
+          DOCS_TEST_ENABLED: 'true', CORE_ISSUER: issuer, TEST_LANE: 'docsperm', GIT_SHA: releaseRevision,
           KOFRA_ENDPOINT: storageOrigin, KOFRA_REGION: 'test', KOFRA_BUCKET: 'fixture',
           KOFRA_ACCESS_KEY_ID: 'fixture-id', KOFRA_SECRET_ACCESS_KEY: 'fixture-secret'
         },
@@ -173,6 +175,7 @@ test('document permission matrix on built Workers with D1 and fake body storage'
       const statements = sql.replace(/^--.*$/gm, '').split(/;(?=\s*(?:CREATE|INSERT|DROP|ALTER|$))/i);
       await db.batch(statements.filter(part => part.trim()).map(part => db.prepare(part)));
     };
+    await call('/health', null, 503);
     await migration('0001_documents.sql');
     // Simulate a saved document from before document IDs were introduced.
     const id = randomUUID();
@@ -181,6 +184,9 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     documents.set(`/fixture/lanes/docsperm/docs/${ownerKey}/${id}`, 'Confidential fixture v1');
     await migration('0002_document_ids.sql');
     await migration('0003_data_lifecycle.sql');
+    const health = await call('/health', null, 200);
+    assert.deepEqual(JSON.parse(health.text), { status: 'ok', revision: releaseRevision });
+    assert.equal(health.response.headers.get('x-app-revision'), releaseRevision);
 
     const owner = await cookie('owner');
     const other = await cookie('other');

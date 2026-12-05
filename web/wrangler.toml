@@ -27,3 +27,25 @@ APP_NAME = "Riaklo Docs"
 DOCS_TEST_ENABLED = "false"
 DATA_LIFECYCLE_ENABLED = "false"
 SUPPORT_INTAKE_ENABLED = "false"
+
+[env.production]
+name = "riaklo-docs-web"
+workers_dev = false
+preview_urls = false
+routes = []
+
+[env.production.assets]
+directory = ".svelte-kit/cloudflare/client"
+binding = "ASSETS"
+run_worker_first = true
+
+[env.production.vars]
+APP_NAME = "Riaklo Docs"
+DOCS_ORIGIN = "https://docs.riaklo.com"
+DOCS_TEST_ENABLED = "false"
+DATA_LIFECYCLE_ENABLED = "false"
+SUPPORT_INTAKE_ENABLED = "false"
+
+[[env.production.services]]
+binding = "DOCUMENTS"
+service = "riaklo-docs-api"
