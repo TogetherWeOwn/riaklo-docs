@@ -195,6 +195,11 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     bindings: { ...apiConfig.bindings, REVISION_COMPACTION_ENABLED: 'false' }
   });
   options.workers.push({
+    ...apiConfig,
+    name: 'api-bytes',
+    bindings: { ...apiConfig.bindings, REVISION_BYTES_ENABLED: 'true' }
+  });
+  options.workers.push({
     ...webConfig,
     name: 'web-read-only',
     routes: [readOnlyOrigin + '/*'],
@@ -510,6 +515,29 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     assert.equal(staleSave.status, 409, 'The reservation rejects a stale save without an explicit item ID');
     await staleSave.body?.cancel();
     assert.equal(storageRequests, beforeStaleSave, 'A stale reservation never reaches object storage');
+    assert.deepEqual(await savedHead(), versionsHead);
+    const saveVia = (worker, ifMatch, text) => worker.fetch('https://documents.internal/document', {
+      method: 'PUT',
+      headers: {
+        'x-document-subject': 'owner',
+        'x-write-checked-at': String(Math.floor(Date.now() / 1000)),
+        'if-match': ifMatch
+      },
+      body: text
+    });
+    // A head exists, so an empty If-Match is a stale first save.
+    const emptyMatch = await saveVia(apiWorker, '', 'Blind overwrite');
+    assert.equal(emptyMatch.status, 409, 'An empty If-Match cannot overwrite an existing head');
+    await emptyMatch.body?.cancel();
+    assert.equal(storageRequests, beforeStaleSave, 'An empty If-Match never reaches object storage');
+    // With REVISION_BYTES_ENABLED the save keeps its head read; stale and empty still stop before storage.
+    const bytesApi = await mf.getWorker('api-bytes');
+    for (const ifMatch of [revisions[0], '']) {
+      const staleBytes = await saveVia(bytesApi, ifMatch, 'Stale draft');
+      assert.equal(staleBytes.status, 409, 'The flag-on save rejects a stale revision');
+      await staleBytes.body?.cancel();
+    }
+    assert.equal(storageRequests, beforeStaleSave, 'Flag-on stale saves never reach object storage');
     assert.deepEqual(await savedHead(), versionsHead);
     const now = Math.floor(Date.now() / 1000);
     const hour = now - now % 3600;
