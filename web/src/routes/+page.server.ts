@@ -1,6 +1,6 @@
 import { error, fail, isHttpError, redirect } from '@sveltejs/kit';
 import { maxDocumentBytes, readEditorForm, readImportForm } from '#lib/server/form.ts';
-import { documentMember } from '#lib/server/account.ts';
+import { documentMember, draftScope } from '#lib/server/account.ts';
 import { documentRequest, readDocument, type DocumentWrite } from '#lib/server/document.ts';
 import { failRequest, preview } from '#lib/server/platform.ts';
 import { readOnly, readOnlyMessage } from '#lib/server/release-controls.ts';
@@ -46,6 +46,7 @@ export const load: PageServerLoad = async (event) => {
     canDelete: canEdit && event.locals.env.DATA_LIFECYCLE_ENABLED === 'true',
     deletion: member ? event.url.searchParams.get('deletion') : null,
     canEdit,
+    draftScope: canEdit ? await draftScope(event) : undefined,
     canExport: member?.canExport ?? false,
     document
   };
@@ -138,7 +139,15 @@ export const actions: Actions = {
     const response = await submit(event, member.subject, draft, checkedAt);
     const status = response?.status;
     if (status === 409) {
-      return fail(409, { ...draft, message: 'A newer revision exists. Copy your draft, then reopen the saved document.' });
+      if (form.get('replay') === 'yes') {
+        // A dropped reply can leave the exact submitted text at the head.
+        const current = await readDocument(event, member.subject).catch(() => null);
+        if (current?.body === body) {
+          if (form.get('confirmation') === 'inline') return { savedHead: { id: current.id, revision: current.revision } };
+          redirect(303, '/');
+        }
+      }
+      return fail(409, { ...draft, message: 'A newer revision exists. Copy your draft, then reopen the saved document and retry.' });
     }
     if (status === 422) {
       return fail(422, { ...draft, message: 'The document has too many nested blocks. Simplify the document and try again.' });
@@ -157,7 +166,7 @@ export const actions: Actions = {
       } catch {
         // The write may have succeeded even if its acknowledgement could not be read.
       }
-      return fail(503, { ...draft, message: 'Save could not be confirmed. Reopen the saved document.' });
+      return fail(503, { ...draft, retrySave: true, message: 'Save could not be confirmed. Try again or reopen the saved document.' });
     }
     redirect(303, '/');
   }
