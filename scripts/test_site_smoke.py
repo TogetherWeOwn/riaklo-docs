@@ -98,11 +98,11 @@ def abort_upload(jar, origin, revision):
         connection.close()
 
 
-def export(browser, origin, body):
+def export(browser, origin, body, text):
     for query, suffix in (("", "txt"), ("?format=md", "md")):
         headers, content = call(browser, origin + "/export" + query)
         assert headers["Content-Disposition"] == f'attachment; filename="document.{suffix}"'
-        assert content == body.encode(), f"Unexpected {suffix} export body"
+        assert content == (text if suffix == "txt" else body).encode(), f"Unexpected {suffix} export body"
 
 
 def main():
@@ -135,6 +135,7 @@ def main():
     winning_draft = "# Confirmed\n\nCafé ☕\n"
     losing_edit = "Independent edit from the second tab\n"
     confirmed = winning_draft + "\n" + losing_edit
+    confirmed_text = "Confirmed\n\nCafé ☕\n\n" + losing_edit
     recovered = "# Recovered\n"
     evidence = {"phase": args.phase, "worker": args.origin, "result": "pass"}
     if args.sha:
@@ -158,19 +159,19 @@ def main():
         assert revision != winner
         abort_upload(jar, args.origin, revision)
         assert editor(browser, args.origin, confirmed) == revision
-        export(browser, args.origin, confirmed)
+        export(browser, args.origin, confirmed, confirmed_text)
         evidence["confirmed_sha256"] = sha256(confirmed)
     elif args.phase == "interrupt":
         assert editor(browser, args.origin, confirmed) == revision
         save(browser, args.origin, revision, "Interrupted edit", 503)
         assert editor(browser, args.origin, confirmed) == revision
-        export(browser, args.origin, confirmed)
+        export(browser, args.origin, confirmed, confirmed_text)
         evidence["confirmed_sha256"] = sha256(confirmed)
     elif args.phase == "recover":
         assert editor(browser, args.origin, confirmed) == revision
         save(browser, args.origin, revision, recovered)
         assert editor(browser, args.origin, recovered) != revision
-        export(browser, args.origin, recovered)
+        export(browser, args.origin, recovered, "Recovered\n")
         evidence["confirmed_sha256"] = sha256(recovered)
     else:
         durations = []

@@ -37,7 +37,7 @@ test('document permission matrix on built Workers with D1 and fake body storage'
         compatibilityFlags: ['enable_ctx_exports'],
         bindings: {
           DOCS_TEST_ENABLED: 'true', DOCS_ORIGIN: origin, CORE_ISSUER: issuer,
-          CORE_CLIENT_ID: 'matrix', DOCS_COOKIE_KEY: key.toString('base64url')
+          CORE_CLIENT_ID: 'matrix', DOCS_COOKIE_KEY: key.toString('base64url'), CF_WEB_ANALYTICS_TOKEN: '0'.repeat(32)
         },
         serviceBindings: {
           ASSETS: () => new Response(null, { status: 404 }),
@@ -99,6 +99,9 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     return `${cookieName}=${value}`;
   }
   async function call(path, cookieValue, status, form) {
+    const requestBody = form instanceof FormData
+      ? new Request(origin, { method: 'POST', body: form })
+      : null;
     const response = await mf.dispatchFetch(origin + path, {
       method: form ? 'POST' : 'GET',
       redirect: 'manual',
@@ -107,9 +110,9 @@ test('document permission matrix on built Workers with D1 and fake body storage'
         ...(cookieValue && { cookie: cookieValue }),
         // Public request headers must not impersonate the owner at the private binding.
         'x-document-subject': 'owner',
-        ...(form && { origin, 'content-type': 'application/x-www-form-urlencoded' })
+        ...(form && { origin, 'content-type': requestBody?.headers.get('content-type') ?? 'application/x-www-form-urlencoded' })
       },
-      body: form && new URLSearchParams(form).toString()
+      body: requestBody ? await requestBody.arrayBuffer() : form && new URLSearchParams(form).toString()
     });
     let text = await response.text();
     assert.equal(response.status, status, `Unexpected status on ${path}: ${text.slice(0, 400)}`);
@@ -153,9 +156,11 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     const saved = await call(save, owner, 303, draft);
     assert.equal(saved.response.headers.get('location'), '/');
     assert.ok((await call(document, owner, 200)).text.includes(draft.body));
-    for (const format of ['md', 'txt']) {
+    const downloads = ['md', 'html', 'txt'].map(format => `/export?format=${format}&document=${id}`);
+    for (const format of ['md', 'html', 'txt']) {
       const result = await call(`/export?format=${format}&document=${id}`, owner, 200);
-      assert.equal(result.text, draft.body);
+      if (format === 'html') assert.ok(result.text.includes(`<p>${draft.body}</p>`));
+      else assert.equal(result.text, draft.body);
       assert.equal(result.response.headers.get('content-disposition'), `attachment; filename="document.${format}"`);
     }
     await call(save, owner, 409, { ...draft, body: 'stale' });
@@ -163,7 +168,7 @@ test('document permission matrix on built Workers with D1 and fake body storage'
 
     const beforeDenials = storageRequests;
     const absent = randomUUID();
-    for (const [path, form] of [[document], [save, { ...draft, body: 'foreign edit' }], [download]]) {
+    for (const [path, form] of [[document], [save, { ...draft, body: 'foreign edit' }], ...downloads.map(path => [path])]) {
       const crossMember = await call(path, other, 404, form);
       const nonexistent = await call(path.replace(id, absent), other, 404, form);
       assert.equal(crossMember.text, nonexistent.text, 'Foreign and missing IDs must look alike');
@@ -197,6 +202,65 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     const locked = await call(save, owner, 403, { ...draft, body: 'closing-account edit' });
     assert.ok(locked.text.includes('closing-account edit'));
     assert.equal((await call(download, owner, 200)).text, draft.body);
+
+    delete members.get('owner').delete_after;
+    const revision = async () => {
+      const current = await call(document, owner, 200);
+      return current.text.match(/name="revision" value="([^"]+)"/)[1];
+    };
+    const upload = (name, body, expected) => {
+      const form = new FormData();
+      form.set('revision', expected);
+      form.set('file', new Blob([body]), name);
+      return form;
+    };
+    const importPath = `/?/import&document=${id}`;
+    const initialRevision = await revision();
+    const markdown = '# Café\n\nKeep **this**.\n';
+    await call(importPath, owner, 303, upload('fixture.md', markdown, initialRevision));
+    assert.equal((await call(download, owner, 200)).text, markdown);
+    await call(importPath, owner, 409, upload('stale.md', 'Stale import', initialRevision));
+    assert.equal((await call(download, owner, 200)).text, markdown);
+
+    const latestRevision = await revision();
+    const unsafe = '<h1 onclick="fixture">Café</h1><p>Keep <strong>this</strong>.</p><script>drop me</script>';
+    const html = (await call(downloads[1], owner, 200)).text;
+    assert.ok(!html.includes('cloudflareinsights.com'));
+    assert.equal((await call(downloads[2], owner, 200)).text, 'Café\n\nKeep this.\n');
+    const beforeImports = storageRequests;
+    await call(importPath, other, 404, upload('fixture.html', unsafe, latestRevision));
+    await call(importPath, null, 401, upload('fixture.html', unsafe, latestRevision));
+    await call(importPath, unentitled, 403, upload('fixture.html', unsafe, latestRevision));
+    await call(importPath, owner, 400, upload('invalid.md', Uint8Array.of(0xff), latestRevision));
+    await call(importPath, owner, 413, upload('oversize.md', 'x'.repeat(1_000_001), latestRevision));
+    await call(importPath, owner, 415, upload('unsupported.txt', 'x', latestRevision));
+    assert.equal(storageRequests, beforeImports, 'A rejected import must not write a body');
+    await call(importPath, owner, 303, upload('fixture.html', unsafe, latestRevision));
+    assert.equal((await call(downloads[1], owner, 200)).text, html);
+    await call(importPath, owner, 303, upload('round-trip.html', html, await revision()));
+    assert.equal((await call(downloads[1], owner, 200)).text, html);
+    await call('/export?format=unknown', owner, 400);
+    const importRevision = await revision();
+    const beforeNested = storageRequests;
+    const nestedMarkdown = '>'.repeat(256) + ' text';
+    const nestedHtml = '<b><i><em><strong>x'.repeat(128);
+    await call(importPath, owner, 422, upload('nested.md', nestedMarkdown, importRevision));
+    await call(importPath, owner, 422, upload('nested.html', nestedHtml, importRevision));
+    const nestedSave = await call(save, owner, 422, { body: nestedMarkdown, revision: importRevision });
+    assert.match(nestedSave.text, /too many nested blocks/);
+    assert.equal(storageRequests, beforeNested + 1, 'Only the failed save’s editor reload may read a body');
+    assert.equal(await revision(), importRevision);
+    assert.equal((await call(downloads[1], owner, 200)).text, html);
+
+    const legacy = 'Replace <name> with your name.\nSet this **aside**.\n';
+    documents.set(`/fixture/lanes/docsperm/docs/${ownerKey}/${importRevision}`, legacy);
+    assert.equal((await call(download, owner, 200)).text, legacy.replace('<name>', '&lt;name&gt;'));
+    assert.equal((await call(downloads[2], owner, 200)).text, 'Replace <name> with your name.\nSet this aside.\n');
+    documents.set(`/fixture/lanes/docsperm/docs/${ownerKey}/${importRevision}`, nestedMarkdown);
+    for (const route of downloads) await call(route, owner, 422);
+    const megabyte = '# Large fixture\n\n'.padEnd(1_000_000, 'x');
+    await call(importPath, owner, 303, upload('large.md', megabyte, await revision()));
+    assert.equal((await call(download, owner, 200)).text, megabyte);
   } finally {
     await mf.dispose();
   }

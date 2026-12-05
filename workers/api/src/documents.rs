@@ -1,10 +1,12 @@
+use document_editor::portable::{
+    check_markdown_depth, import_html, import_markdown, ConversionError, Download,
+    MAX_DOCUMENT_BYTES,
+};
 use kofra_s3::{Client, Credentials, WorkersTransport};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use worker::*;
-
-const MAX_BODY_BYTES: usize = 128 * 1024;
 
 #[derive(Deserialize)]
 struct Head {
@@ -61,14 +63,12 @@ impl Workspace {
             .await
     }
 
-    async fn read(&self, env: &Env, head: Head) -> Result<Response> {
-        let Head { id, revision } = head;
+    async fn body(&self, env: &Env, revision: Uuid) -> Result<String> {
         let object = storage(env)?
             .get(&env.var("KOFRA_BUCKET")?.to_string(), &self.key(revision))
             .await
             .map_err(|_| Error::from("Document body unavailable"))?;
-        let body = String::from_utf8(object.body).map_err(|_| Error::from("Invalid text"))?;
-        Response::from_json(&Document { id, revision, body })
+        String::from_utf8(object.body).map_err(|_| Error::from("Invalid text"))
     }
 
     async fn save(&self, env: &Env, head: Option<Head>, body: Vec<u8>) -> Result<Response> {
@@ -153,10 +153,29 @@ async fn route(mut req: Request, env: &Env) -> Result<Response> {
         }
     }
     match req.method() {
-        Method::Get => match head {
-            Some(head) => workspace.read(env, head).await,
-            None => Response::from_json(&None::<Document>),
-        },
+        Method::Get => {
+            let download = req.headers().get("x-document-export")?;
+            let Some(Head { id, revision }) = head else {
+                return if download.is_some() {
+                    Response::error("Document unavailable.", 404)
+                } else {
+                    Response::from_json(&None::<Document>)
+                };
+            };
+            let body = workspace.body(env, revision).await?;
+            match download {
+                Some(extension) => {
+                    let Some(format) = Download::from_extension(&extension) else {
+                        return Response::error("Unsupported export format.", 400);
+                    };
+                    match format.render(&body) {
+                        Ok(output) => Response::ok(output),
+                        Err(error) => conversion_failure(error),
+                    }
+                }
+                None => Response::from_json(&Document { id, revision, body }),
+            }
+        }
         Method::Put => {
             let expected = req.headers().get("if-match")?;
             let expected = match expected.as_deref() {
@@ -169,13 +188,40 @@ async fn route(mut req: Request, env: &Env) -> Result<Response> {
             if head.as_ref().map(|head| head.revision) != expected {
                 return Response::error("A newer revision exists.", 409);
             }
-            let body = req.bytes().await?;
-            if body.len() > MAX_BODY_BYTES || std::str::from_utf8(&body).is_err() {
-                return Response::error("Document exceeds the text limit.", 400);
+            let bytes = req.bytes().await?;
+            let Ok(source) = std::str::from_utf8(&bytes) else {
+                return Response::error("Document must be UTF-8.", 400);
+            };
+            if bytes.len() > MAX_DOCUMENT_BYTES {
+                return Response::error("Document exceeds the text limit.", 413);
+            }
+            let format = req.headers().get("x-document-import")?;
+            let converted = match format.as_deref() {
+                None => match check_markdown_depth(source) {
+                    Ok(()) => Ok(bytes),
+                    Err(error) => Err(error),
+                },
+                Some("md") => import_markdown(source).map(|value| value.into_owned().into_bytes()),
+                Some("html") => import_html(source).map(String::into_bytes),
+                Some(_) => return Response::error("Unsupported import format.", 400),
+            };
+            let body = match converted {
+                Ok(body) => body,
+                Err(error) => return conversion_failure(error),
+            };
+            if body.len() > MAX_DOCUMENT_BYTES {
+                return Response::error("Imported Markdown exceeds the text limit.", 413);
             }
             workspace.save(env, head, body).await
         }
         _ => Response::error("Method not allowed.", 405),
+    }
+}
+
+fn conversion_failure(error: ConversionError) -> Result<Response> {
+    match error {
+        ConversionError::TooDeep => Response::error("Document has too many nested blocks.", 422),
+        ConversionError::InvalidHtml => Response::error("Invalid document HTML.", 400),
     }
 }
 
