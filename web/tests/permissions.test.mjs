@@ -169,6 +169,12 @@ test('document permission matrix on built Workers with D1 and fake body storage'
   }
 
   try {
+    const { response: signIn } = await call('/auth/start', null, 303, {});
+    const authorization = new URL(signIn.headers.get('location'));
+    assert.equal(authorization.origin, issuer);
+    assert.equal(authorization.pathname, '/authorize');
+    assert.equal(authorization.searchParams.get('redirect_uri'), origin + '/auth/callback');
+
     const db = await mf.getD1Database('DOCUMENTS_DB', 'api');
     const migration = async name => {
       const sql = await readFile(new URL(`../../workers/api/migrations/${name}`, import.meta.url), 'utf8');
