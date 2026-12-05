@@ -14,6 +14,53 @@ const releaseRevision = 'a'.repeat(40);
 const dir = resolve(process.env.DOCS_WEB_BUNDLE);
 const api = resolve('../workers/api/build');
 
+const checkAuthCookie = (response, name, expiresImmediately = false) => {
+  const cookie = response.headers.get('set-cookie') ?? '';
+  assert.match(cookie, new RegExp(`^__Host-document-${name}=`));
+  for (const flag of ['Path=/', 'HttpOnly', 'Secure', 'SameSite=Lax']) {
+    assert.ok(cookie.split('; ').includes(flag), flag);
+  }
+  assert.doesNotMatch(cookie, /;\s*Domain=/i);
+  if (expiresImmediately) assert.match(cookie, /; Max-Age=0(?:;|$)/i);
+};
+
+async function checkSignInEdge(mf, origin, issuer) {
+  const homepage = await mf.dispatchFetch(origin);
+  assert.equal(homepage.status, 200);
+  assert.ok(homepage.headers.get('content-security-policy')?.split('; ').includes(`form-action 'self' ${issuer}`));
+  await homepage.body.cancel();
+
+  const auth = (step, method) => mf.dispatchFetch(origin + '/auth/' + step, {
+    method,
+    redirect: 'manual',
+    headers: { origin, accept: 'text/html' }
+  });
+  for (const [step, method, cookie] of [
+    ['start', 'POST', 'signin'],
+    ['callback', 'GET', 'signin']
+  ]) {
+    const allowed = await auth(step, method);
+    assert.equal(allowed.status, 303);
+    checkAuthCookie(allowed, cookie, step === 'callback');
+    if (step === 'start') {
+      const authorization = new URL(allowed.headers.get('location'));
+      assert.equal(authorization.origin, issuer);
+      assert.equal(authorization.pathname, '/authorize');
+      assert.equal(authorization.searchParams.get('redirect_uri'), origin + '/auth/callback');
+    }
+    const blocked = await auth(step, method);
+    assert.equal(blocked.status, 429);
+    assert.equal(blocked.headers.get('retry-after'), '60');
+    assert.equal(blocked.headers.get('set-cookie'), null);
+    const id = blocked.headers.get('x-request-id');
+    assert.ok(id && (await blocked.text()).includes(id));
+  }
+
+  const signOut = await auth('signout', 'POST');
+  assert.equal(signOut.status, 303);
+  checkAuthCookie(signOut, 'session', true);
+}
+
 test('document permission matrix on built Workers with D1 and fake body storage', { timeout: 30_000 }, async () => {
   const key = randomBytes(32);
   const documents = new Map();
@@ -40,6 +87,7 @@ test('document permission matrix on built Workers with D1 and fake body storage'
         ],
         compatibilityDate: '2026-12-04',
         compatibilityFlags: ['enable_ctx_exports'],
+        ratelimits: { SIGNIN_RATE_LIMIT: { namespace_id: '1', simple: { limit: 1, period: 60 } } },
         bindings: {
           DATA_LIFECYCLE_ENABLED: 'true', DOCS_TEST_ENABLED: 'true', DOCS_ORIGIN: origin, CORE_ISSUER: issuer,
           GIT_SHA: releaseRevision,
@@ -169,11 +217,7 @@ test('document permission matrix on built Workers with D1 and fake body storage'
   }
 
   try {
-    const { response: signIn } = await call('/auth/start', null, 303, {});
-    const authorization = new URL(signIn.headers.get('location'));
-    assert.equal(authorization.origin, issuer);
-    assert.equal(authorization.pathname, '/authorize');
-    assert.equal(authorization.searchParams.get('redirect_uri'), origin + '/auth/callback');
+    await checkSignInEdge(mf, origin, issuer);
 
     const db = await mf.getD1Database('DOCUMENTS_DB', 'api');
     const migration = async name => {
@@ -211,6 +255,10 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     const downloads = ['md', 'html', 'txt'].map(format => `/export?format=${format}&document=${id}`);
     for (const format of ['md', 'html', 'txt']) {
       const result = await call(`/export?format=${format}&document=${id}`, owner, 200);
+      if (format === 'html') {
+        assert.match(result.response.headers.get('content-security-policy') ?? '', /,\s*sandbox$/);
+        assert.doesNotMatch(result.text, /cloudflareinsights/);
+      }
       if (format === 'html') assert.ok(result.text.includes(`<p>${draft.body}</p>`));
       else assert.equal(result.text, draft.body);
       assert.equal(result.response.headers.get('content-disposition'), `attachment; filename="document.${format}"`);

@@ -49,3 +49,13 @@ SUPPORT_INTAKE_ENABLED = "false"
 [[env.production.services]]
 binding = "DOCUMENTS"
 service = "riaklo-docs-api"
+
+[[ratelimits]]
+name = "SIGNIN_RATE_LIMIT"
+namespace_id = "21300"
+simple = { limit = 20, period = 60 }
+
+[[env.production.ratelimits]]
+name = "SIGNIN_RATE_LIMIT"
+namespace_id = "21301"
+simple = { limit = 20, period = 60 }

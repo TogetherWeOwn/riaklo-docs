@@ -1,5 +1,6 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import errorPage from './src/error.html';
+import { secureResponse } from 'suite-web-shell/edge-security';
 import { cleanSupportUrl } from 'suite-web-shell/support-navigation';
 import type { WorkerEnv } from './src/lib/server/platform';
 // @ts-expect-error The adapter writes this module at build time.
@@ -21,7 +22,10 @@ export default {
   async fetch(request, env, ctx) {
     const id = crypto.randomUUID();
     const cleanup = cleanSupportUrl(request, id);
-    if (cleanup) return cleanup;
+    if (cleanup) {
+      secureResponse(cleanup.headers);
+      return cleanup;
+    }
     const headers = new Headers(request.headers);
     headers.set('x-request-id', id);
     let response: Response;
@@ -50,13 +54,19 @@ export default {
     }
     response.headers.set('x-request-id', id);
     response.headers.set('cache-control', 'private, no-store');
-    // Web Analytics needs an origin referrer. Keep document paths and query strings private.
-    response.headers.set('referrer-policy', 'strict-origin');
-    response.headers.set('x-content-type-options', 'nosniff');
     response.headers.set('x-robots-tag', 'noindex, nofollow');
     if (env.GIT_SHA) response.headers.set('x-app-revision', env.GIT_SHA);
-    if (!response.body || response.headers.has('content-disposition')
-      || !response.headers.get('content-type')?.startsWith('text/html')) return response;
+    const url = new URL(request.url);
+    const html = response.headers.get('content-type')?.toLowerCase().startsWith('text/html');
+    const attachment = response.headers.has('content-disposition');
+    // Web Analytics needs an origin referrer without document paths or queries.
+    if (html && !attachment) response.headers.set('referrer-policy', 'strict-origin');
+    // A native sign-in form can redirect only to the configured issuer.
+    const formRedirectOrigins = url.pathname === '/' && env.DOCS_TEST_ENABLED === 'true'
+      && env.DOCS_ORIGIN === url.origin && env.CORE_ISSUER ? [env.CORE_ISSUER] : [];
+    const nonce = secureResponse(response.headers, formRedirectOrigins);
+    if (html && attachment) response.headers.append('content-security-policy', 'sandbox');
+    if (!nonce || !response.body || attachment || request.method === 'HEAD') return response;
     const rewriter = new HTMLRewriter().on('[data-request-id]', {
       element(element) { element.setInnerContent(id); }
     });
@@ -64,7 +74,7 @@ export default {
     if (token && /^[a-f\d]{32}$/i.test(token)) {
       rewriter.on('body', {
         element(element) {
-          element.append(`<script defer fetchpriority="low" src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token":"${token}"}'></script>`, { html: true });
+          element.append(`<script nonce="${nonce}" defer fetchpriority="low" src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token":"${token}"}'></script>`, { html: true });
         }
       });
     }
