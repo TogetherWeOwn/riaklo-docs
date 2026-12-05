@@ -125,7 +125,10 @@ impl Workspace {
     async fn save(
         &self,
         env: &Env,
+        // Present only when the caller already read the head. The expected
+        // revision is always enforced inside the reservation and the commit.
         head: Option<Head>,
+        expected: Option<Uuid>,
         body: Vec<u8>,
         deadline: i64,
         kind: SaveKind,
@@ -147,10 +150,7 @@ impl Workspace {
         } else {
             (body, raw_type)
         };
-        if !self
-            .reserve_write(revision, head.as_ref().map(|head| head.revision), deadline)
-            .await?
-        {
+        if !self.reserve_write(revision, expected, deadline).await? {
             return Response::error("The save could not start. Reopen the editor.", 409);
         }
         // Keep the reservation until the object write is known to have settled.
@@ -165,13 +165,13 @@ impl Workspace {
             .map_err(|_| Error::from("Document body write failed"))?;
 
         let revision = revision.to_string();
-        let write = match head {
-            Some(head) => self
+        let write = match expected {
+            Some(expected) => self
                 .db
-                .prepare("UPDATE documents SET revision = ?, saved_at = CURRENT_TIMESTAMP WHERE owner = ?2 AND id = ?3 AND revision = ?4
+                .prepare("UPDATE documents SET revision = ?, saved_at = CURRENT_TIMESTAMP WHERE owner = ?2 AND revision = ?3
                   AND EXISTS (SELECT 1 FROM retained_versions WHERE owner = ?2 AND revision = ?1 AND writing = 1 AND expires > unixepoch())
                   AND NOT EXISTS (SELECT 1 FROM erasures WHERE owner = ?2) RETURNING id, revision")
-                .bind(&[revision.clone().into(), self.owner.clone().into(), head.id.to_string().into(), head.revision.to_string().into()])?,
+                .bind(&[revision.clone().into(), self.owner.clone().into(), expected.to_string().into()])?,
             None => self
                 .db
                 .prepare("INSERT INTO documents (id, revision, owner) SELECT ?3, ?1, ?2 WHERE EXISTS (SELECT 1 FROM retained_versions WHERE owner = ?2 AND revision = ?1 AND writing = 1 AND expires > unixepoch())
@@ -220,7 +220,7 @@ fn enabled(env: &Env) -> bool {
         .is_ok_and(|value| value.to_string() == "true")
 }
 
-async fn route(mut req: Request, env: &Env) -> Result<Response> {
+async fn route(req: Request, env: &Env) -> Result<Response> {
     if req.method() == Method::Get && req.path() == "/health" {
         env.d1("DOCUMENTS_DB")?
             .prepare("SELECT 1 FROM documents LIMIT 0")
@@ -268,8 +268,18 @@ async fn route(mut req: Request, env: &Env) -> Result<Response> {
         };
         return workspace.delete(env, target, expected, deadline).await;
     }
+    let target = req.headers().get("x-document-id")?;
+    if req.path() == "/document"
+        && req.method() == Method::Put
+        && target.is_none()
+        && !revisions::enabled(env)
+    {
+        // The reservation checks the caller's expected revision atomically,
+        // so a plain edit needs no separate head read.
+        return save_request(req, env, &workspace, None).await;
+    }
     let head = workspace.head().await?;
-    if let Some(target) = req.headers().get("x-document-id")? {
+    if let Some(target) = target {
         // Look up only the caller's row. Missing and foreign IDs share this
         // response, and neither can reach body storage or change metadata.
         if Uuid::parse_str(&target)
@@ -322,51 +332,68 @@ async fn route(mut req: Request, env: &Env) -> Result<Response> {
                 }
             }
         }
-        Method::Put => {
-            let Some(deadline) = lifecycle::write_deadline(&req)? else {
-                return Response::error("Reload the editor before saving.", 409);
-            };
-            let expected = req.headers().get("if-match")?;
-            let expected = match expected.as_deref() {
-                Some("") | None => None,
-                Some(value) => match Uuid::parse_str(value) {
-                    Ok(revision) => Some(revision),
-                    Err(_) => return Response::error("Invalid revision.", 400),
-                },
-            };
-            if head.as_ref().map(|head| head.revision) != expected {
-                return Response::error("A newer revision exists.", 409);
-            }
-            let bytes = req.bytes().await?;
-            let Ok(source) = std::str::from_utf8(&bytes) else {
-                return Response::error("Document must be UTF-8.", 400);
-            };
-            if bytes.len() > MAX_DOCUMENT_BYTES {
-                return Response::error("Document exceeds the text limit.", 413);
-            }
-            let format = req.headers().get("x-document-import")?;
-            let converted = match format.as_deref() {
-                None => match check_markdown_depth(source) {
-                    Ok(()) => Ok(bytes),
-                    Err(error) => Err(error),
-                },
-                Some("md") => import_markdown(source).map(|value| value.into_owned().into_bytes()),
-                Some("html") => import_html(source).map(String::into_bytes),
-                Some(_) => return Response::error("Unsupported import format.", 400),
-            };
-            let body = match converted {
-                Ok(body) => body,
-                Err(error) => return conversion_failure(error),
-            };
-            if body.len() > MAX_DOCUMENT_BYTES {
-                return Response::error("Imported Markdown exceeds the text limit.", 413);
-            }
-            workspace
-                .save(env, head, body, deadline, SaveKind::Edit)
-                .await
-        }
+        Method::Put => save_request(req, env, &workspace, head).await,
         _ => Response::error("Method not allowed.", 405),
     }
+}
+
+async fn save_request(
+    mut req: Request,
+    env: &Env,
+    workspace: &Workspace,
+    addressed_head: Option<Head>,
+) -> Result<Response> {
+    let Some(deadline) = lifecycle::write_deadline(&req)? else {
+        return Response::error("Reload the editor before saving.", 409);
+    };
+    let expected = req.headers().get("if-match")?;
+    let expected = match expected.as_deref() {
+        Some("") | None => None,
+        Some(value) => match Uuid::parse_str(value) {
+            Ok(revision) => Some(revision),
+            Err(_) => return Response::error("Invalid revision.", 400),
+        },
+    };
+    if addressed_head
+        .as_ref()
+        .is_some_and(|head| Some(head.revision) != expected)
+    {
+        return Response::error("A newer revision exists.", 409);
+    }
+    let bytes = req.bytes().await?;
+    let Ok(source) = std::str::from_utf8(&bytes) else {
+        return Response::error("Document must be UTF-8.", 400);
+    };
+    if bytes.len() > MAX_DOCUMENT_BYTES {
+        return Response::error("Document exceeds the text limit.", 413);
+    }
+    let format = req.headers().get("x-document-import")?;
+    let converted = match format.as_deref() {
+        None => match check_markdown_depth(source) {
+            Ok(()) => Ok(bytes),
+            Err(error) => Err(error),
+        },
+        Some("md") => import_markdown(source).map(|value| value.into_owned().into_bytes()),
+        Some("html") => import_html(source).map(String::into_bytes),
+        Some(_) => return Response::error("Unsupported import format.", 400),
+    };
+    let body = match converted {
+        Ok(body) => body,
+        Err(error) => return conversion_failure(error),
+    };
+    if body.len() > MAX_DOCUMENT_BYTES {
+        return Response::error("Imported Markdown exceeds the text limit.", 413);
+    }
+    workspace
+        .save(
+            env,
+            addressed_head,
+            expected,
+            body,
+            deadline,
+            SaveKind::Edit,
+        )
+        .await
 }
 
 fn conversion_failure(error: ConversionError) -> Result<Response> {

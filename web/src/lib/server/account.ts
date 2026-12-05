@@ -140,7 +140,12 @@ export async function documentMember(event: RequestEvent) {
 
 async function loadMember(event: RequestEvent, subject: string, token: string) {
 
-  const response = await coreGet(event, '/api/v1/account-session', token);
+  const [sessionResult, billingResult] = await Promise.allSettled([
+    coreGet(event, '/api/v1/account-session', token),
+    coreGet(event, '/billing/v1/entitlements', token)
+  ]);
+  if (sessionResult.status === 'rejected') throw sessionResult.reason;
+  const response = sessionResult.value;
   if (response.status === 401) {
     signOut(event);
     return null;
@@ -156,7 +161,8 @@ async function loadMember(event: RequestEvent, subject: string, token: string) {
     failRequest(event, 503, 'Could not verify your account. Try again.');
   }
 
-  const billing = await coreGet(event, '/billing/v1/entitlements', token);
+  if (billingResult.status === 'rejected') throw billingResult.reason;
+  const billing = billingResult.value;
   if (billing.status === 401) {
     signOut(event);
     return null;

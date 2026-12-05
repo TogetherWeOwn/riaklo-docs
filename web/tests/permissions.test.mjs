@@ -481,8 +481,10 @@ test('document permission matrix on built Workers with D1 and fake body storage'
 
     await call('/?/save', member, 303, { body: 'Delete synchronously', revision: '' });
     const recreated = await db.prepare('SELECT id, revision FROM documents WHERE owner = ?').bind(ownerKey).first();
+    const beforeDelete = storageRequests;
     const deleted = await call(`/?/delete&document=${recreated.id}`, member, 303, { revision: recreated.revision, confirm: 'yes' });
     assert.equal(deleted.response.headers.get('location'), '/?deletion=complete');
+    assert.equal(storageRequests - beforeDelete, 2, 'Tracked data needs one DELETE and one empty-prefix LIST');
     assert.equal(await admission('owner'), 204, 'Item deletion keeps enrollment');
     await verifyEmpty();
 
