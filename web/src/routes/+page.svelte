@@ -1,5 +1,7 @@
 <script lang="ts">
   import { enhance, type SubmitFunction } from '$app/forms';
+  import { onMount } from 'svelte';
+  import { forgetPendingSave, readPendingSave, rememberPendingSave } from '#lib/pending-save.ts';
   import type { Document } from '#lib/server/document.ts';
   import type { PageProps } from './$types';
 
@@ -11,20 +13,42 @@
   const canExport = $derived(deniedSave?.canExport ?? data.canExport);
   const savedDocument = $derived(deniedSave ? null : confirmed?.data === data ? confirmed.document : data.document);
   let draft = $state.raw<{ data: PageProps['data']; body: string }>();
-  const draftBody = $derived(draft?.data === data ? draft.body : form?.body ?? savedDocument?.body ?? '');
-  const edited = $derived(draftBody !== (savedDocument?.body ?? ''));
+  let recoveredRevision = $state<string>();
   let saving = $state(false);
   let saveRequestError = $state<{ message: string; requestId?: string; retry: boolean }>();
-  const saveErrorId = $derived(saveRequestError ? saveRequestError.requestId ?? data.requestId : form?.requestId);
+  const draftBody = $derived(draft?.data === data ? draft.body : form?.body ?? savedDocument?.body ?? '');
+  const edited = $derived(draftBody !== (savedDocument?.body ?? ''));
+  const revision = $derived(recoveredRevision ?? form?.revision ?? savedDocument?.revision ?? '');
   const saveError = $derived(saveRequestError?.message ?? form?.message);
   const retrySave = $derived(saveRequestError?.retry ?? form?.retrySave);
+  const saveErrorId = $derived(saveRequestError ? saveRequestError.requestId ?? data.requestId : form?.requestId);
   const saveStatus = $derived(saving ? 'Saving…' : saveError ? '' : edited ? 'Unsaved changes' : savedDocument ? 'Saved' : '');
+
+  onMount(() => {
+    const pending = readPendingSave(canEdit ? data.draftScope : undefined);
+    if (!pending) return;
+    const sameDocument = pending.id === (savedDocument?.id ?? '');
+    if ((sameDocument || !pending.id) && savedDocument?.body === pending.body) {
+      forgetPendingSave();
+      return;
+    }
+    draft = { data, body: pending.body };
+    recoveredRevision = pending.revision;
+    const retry = sameDocument && pending.revision === (savedDocument?.revision ?? '');
+    saveRequestError = {
+      retry,
+      message: retry ? 'Your previous save was interrupted. Retry to save your draft.'
+        : 'A newer revision exists. Copy your draft, then reopen the saved document and retry.'
+    };
+  });
 
   const save: SubmitFunction = ({ formData, cancel }) => {
     if (saving || !canEdit) return cancel();
     const body = String(formData.get('body') ?? '').replaceAll('\r\n', '\n');
     const submittedData = data;
     formData.set('confirmation', 'inline');
+    if (retrySave) formData.set('replay', 'yes');
+    rememberPendingSave(data.draftScope, { id: savedDocument?.id ?? '', revision, body });
     saveRequestError = undefined;
     saving = true;
     return async ({ result, update }) => {
@@ -38,12 +62,15 @@
             message: retry ? 'The save could not be confirmed. Try again or reopen the saved document.'
               : result.error?.message ?? 'The save request was rejected.'
           };
+          if (!retry) forgetPendingSave();
           return;
         }
         if (result.type === 'success' && result.data?.savedHead) {
           const { id, revision } = result.data.savedHead as Pick<Document, 'id' | 'revision'>;
           confirmed = { data: submittedData, document: { id, revision, body } };
           draft = undefined;
+          recoveredRevision = undefined;
+          forgetPendingSave();
         }
         const focused = document.activeElement;
         await update({ refreshAll: false, reset: false, navigate: false });
@@ -77,12 +104,12 @@
       <label for="document">Document Markdown</label>
       <textarea id="document" name="body" rows="16" spellcheck="true" readonly={!canEdit || saving}
         bind:value={() => draftBody, (body) => draft = { data, body }}></textarea>
-      <input type="hidden" name="revision" value={form?.revision ?? savedDocument?.revision ?? ''} />
+      <input type="hidden" name="revision" value={revision} />
       <p class="feedback" role="status">{saveStatus}</p>
-      <p class="feedback" role="alert">{#if saveError}{savedDocument || form?.revision ? 'Save failed.' : 'Create document failed.'} {saveError} {saveRequestError && !saveRequestError.requestId ? 'Editor request ID' : 'Request ID'} <code>{saveErrorId}</code>{/if}</p>
+      <p class="feedback" role="alert">{#if saveError}{savedDocument || revision ? 'Save failed.' : 'Create document failed.'} {saveError} {saveRequestError && !saveRequestError.requestId ? 'Editor request ID' : 'Request ID'} <code>{saveErrorId}</code>{/if}</p>
       <div class="actions">
-        {#if canEdit}<button type="submit" aria-disabled={saving}>{retrySave ? (savedDocument || form?.revision ? 'Retry save' : 'Retry creating document') : savedDocument ? 'Save changes' : 'Create document'}</button>{/if}
-        {#if saveError && canEdit}<a href="/" data-sveltekit-reload>Reopen saved document</a>{/if}
+        {#if canEdit}<button type="submit" aria-disabled={saving}>{retrySave ? (savedDocument || revision ? 'Retry save' : 'Retry creating document') : savedDocument ? 'Save changes' : 'Create document'}</button>{/if}
+        {#if saveError && canEdit}<a href="/" data-sveltekit-reload onclick={forgetPendingSave}>Reopen saved document</a>{/if}
       </div>
       {#if canExport && (savedDocument || form?.message)}
         <nav class="actions" aria-label="Export saved document">
@@ -125,7 +152,7 @@
     </details>
   {/if}
   {#if signedIn}
-    <form method="POST" action="/auth/signout"><button>Sign out</button></form>
+    <form method="POST" action="/auth/signout" onsubmit={forgetPendingSave}><button>Sign out</button></form>
   {/if}
 {/if}
 

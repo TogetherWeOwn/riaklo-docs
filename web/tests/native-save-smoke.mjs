@@ -56,7 +56,7 @@ async function check(browser, javaScriptEnabled) {
   await first.reload();
   assert.equal(hash(await editor(first).inputValue()), hash(winningDraft));
 
-  const conflictId = await submit(second, await savePath(second), button, javaScriptEnabled ? 200 : 409);
+  const conflictId = await submit(second, await savePath(second), button, 409);
   assert.match(conflictId, /^[a-f\d-]{36}$/);
   await alert(second).filter({ hasText: conflictId }).waitFor();
   assert.match(await alert(second).innerText(), /A newer revision exists/);
@@ -71,6 +71,24 @@ async function check(browser, javaScriptEnabled) {
   await second.getByRole('status').filter({ hasText: /^Saved$/ }).waitFor();
   await first.reload();
   assert.equal(hash(await editor(first).inputValue()), hash(reconciled));
+  if (javaScriptEnabled) {
+    await first.waitForLoadState('networkidle');
+    const interruptedDraft = reconciled + 'After connection loss\n';
+    await editor(first).fill(interruptedDraft);
+    const isSave = (url) => url.origin === origin && url.search.startsWith('?/save');
+    await first.route(isSave, (route) => route.abort('failed'), { times: 1 });
+    await first.getByRole('button', { name: 'Save changes', exact: true }).click();
+    await alert(first).filter({ hasText: 'Editor request ID' }).waitFor();
+    assert.equal(await editor(first).inputValue(), interruptedDraft);
+    assert.equal(await first.getByRole('button', { name: 'Retry save', exact: true }).count(), 1);
+    await first.reload();
+    await alert(first).filter({ hasText: 'previous save was interrupted' }).waitFor();
+    assert.equal(await editor(first).inputValue(), interruptedDraft);
+    await submit(first, await savePath(first), 'Retry save', 200);
+    await first.getByRole('status').filter({ hasText: /^Saved$/ }).waitFor();
+    await first.reload();
+    assert.equal(await editor(first).inputValue(), interruptedDraft);
+  }
   console.log(JSON.stringify({ origin, sha, javaScriptEnabled, conflictId, confirmedSha256: hash(reconciled), result: 'pass' }));
   await context.close();
 }
