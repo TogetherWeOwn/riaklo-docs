@@ -6,6 +6,7 @@ declare global {
     interface Locals {
       env: WorkerEnv;
       verifiedSession?: boolean;
+      dataFailureStatus?: number;
       requestId: string;
       deniedSave?: { signedIn: boolean; canExport: boolean };
     }

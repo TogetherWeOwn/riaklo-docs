@@ -30,5 +30,6 @@ export function preview(event: RequestEvent) {
 }
 
 export function failRequest(event: RequestEvent, status: number, message: string): never {
+  if (event.isDataRequest && status >= 500) event.locals.dataFailureStatus = status;
   error(status, { message, requestId: event.locals.requestId });
 }
