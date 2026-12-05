@@ -161,6 +161,14 @@ fn enabled(env: &Env) -> bool {
 }
 
 async fn route(mut req: Request, env: &Env) -> Result<Response> {
+    if req.method() == Method::Get && req.path() == "/health" {
+        env.d1("DOCUMENTS_DB")?
+            .prepare("SELECT 1 FROM documents LIMIT 0")
+            .run()
+            .await?;
+        let revision = env.var("GIT_SHA")?.to_string();
+        return Response::ok(revision);
+    }
     if req.path() != "/document" || !enabled(env) {
         return Response::error("Unavailable.", 404);
     }

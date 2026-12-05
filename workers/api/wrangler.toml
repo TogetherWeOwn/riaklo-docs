@@ -26,3 +26,23 @@ DATA_LIFECYCLE_ENABLED = "false"
 
 [triggers]
 crons = ["*/5 * * * *"]
+
+[env.production]
+name = "riaklo-docs-api"
+workers_dev = false
+preview_urls = false
+routes = []
+
+[env.production.vars]
+DOCS_TEST_ENABLED = "false"
+DATA_LIFECYCLE_ENABLED = "false"
+
+[env.production.triggers]
+crons = []
+
+[[env.production.d1_databases]]
+binding = "DOCUMENTS_DB"
+database_name = "riaklo-docs"
+# The production environment supplies the ID at release time.
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"

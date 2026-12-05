@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+  merge_group:
   push:
     branches: [main]
 
@@ -107,7 +108,7 @@ jobs:
             npm ci --no-audit --no-fund
       - run: npm run check
       - run: npm run build
-      - run: npx --no-install wrangler deploy --config wrangler.toml --dry-run --outdir "$RUNNER_TEMP/docs-web-worker"
+      - run: npx --no-install wrangler deploy --config wrangler.toml --env="" --dry-run --outdir "$RUNNER_TEMP/docs-web-worker"
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: docs-api-worker
@@ -115,3 +116,23 @@ jobs:
       - name: Exercise document permissions with D1 and fake body storage
         run: DOCS_WEB_BUNDLE="$RUNNER_TEMP/docs-web-worker" node --test tests/permissions.test.mjs
       - run: node --test tests/support.test.mjs
+      - name: Assemble and dry-run the release bundle
+        working-directory: .
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          bundle="$RUNNER_TEMP/docs-release"
+          mkdir -p "$bundle/api" "$bundle/web"
+          cp workers/api/build/{index.js,index_bg.wasm} "$bundle/api/"
+          cp -R web/.svelte-kit/cloudflare/client "$bundle/assets"
+          cp -R workers/api/migrations "$bundle/migrations"
+          cp -R "$RUNNER_TEMP/docs-web-worker/." "$bundle/web/"
+          find "$bundle/web" -type f \( -name README.md -o -name '*.map' \) -delete
+          python3 -B .github/scripts/deploy_docs.py dry-run "$bundle"
+          tar -czf "$RUNNER_TEMP/docs-release.tar.gz" -C "$bundle" .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docs-release-worker
+          path: ${{ runner.temp }}/docs-release.tar.gz
+          if-no-files-found: error
+          retention-days: 14

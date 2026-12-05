@@ -9,6 +9,9 @@
 - **Availability** defaults to flag off. Both Workers ship with workers.dev, preview URLs and routes off. Isolated test-site deploys enable workers.dev only on the web ingress and use a private service binding for storage. [`web/wrangler.toml:4`] `workers_dev = false` [`web/wrangler.toml:27`] `DOCS_TEST_ENABLED = "false"` [`workers/api/wrangler.toml:4`] `workers_dev = false`
 - **Observability** uses Cloudflare Web Analytics on HTML responses, request IDs on errors and Workers Logs and Traces. [`web/worker.ts`] `CF_WEB_ANALYTICS_TOKEN` [`web/wrangler.toml`] `redact_query_string = true` [`workers/api/wrangler.toml`] `[observability.traces]`
 - **Test sites** use an hourly deterministic sweep restricted to this app's row-slug prefix. [`.github/workflows/test-site-sweep.yml`] `--project riaklo --key-prefix docs --apply`
+- **Deployment** uses a manual protected main release. The isolated test job validates the exact CI artifact before production promotion. Production remains dormant behind the release switch. [`.github/workflows/docs-release.yml`] `Match the production bundle to the staged bundle` [`.github/workflows/docs-release.yml`] `DOCS_PRODUCTION_ENABLED` [`web/wrangler.toml`] `DOCS_ORIGIN = "https://docs.riaklo.com"`
+
+The [release runbook](docs/release.md) records §2 step 8 evidence and the protected hostname withdrawal procedure.
 
 ## What this project is
 
