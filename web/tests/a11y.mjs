@@ -29,11 +29,22 @@ await runEditorAudit(async ({ page, context, open, audit, holdNextSave }) => {
   await page.unroute(appScripts);
   assert.equal(await editor.inputValue(), draft);
   await tabTo(page, create);
-  await page.route(url => url.search === '?/save', route => route.abort('failed'), { times: 1 });
+  const createRequest = url => url.search === '?/save';
+  await page.route(createRequest, route => route.continue({
+    url: route.request().url() + '&document=invalid'
+  }), { times: 1 });
   await page.keyboard.press('Enter');
-  const failure = page.getByRole('alert').filter({ hasText: 'Create document failed.' });
+  const denied = page.getByRole('alert').filter({ hasText: 'The request could not be completed.' });
+  await denied.waitFor();
+  assert.match(await denied.textContent(), /Request ID [a-f0-9-]{36}/);
+  assert.equal(await editor.inputValue(), draft);
+  await assertFocused(create);
+
+  await page.route(createRequest, route => route.abort('failed'), { times: 1 });
+  await page.keyboard.press('Enter');
+  const failure = page.getByRole('alert').filter({ hasText: 'The save could not be confirmed.' });
   await failure.waitFor();
-  assert.match(await failure.textContent(), /Request ID [a-f0-9-]{36}/);
+  assert.match(await failure.textContent(), /Create document failed\..*Editor request ID [a-f0-9-]{36}/);
   assert.equal(await editor.inputValue(), draft);
   const retry = page.getByRole('button', { name: 'Retry creating document', exact: true });
   await assertFocused(retry);

@@ -14,9 +14,10 @@
   const draftBody = $derived(draft?.data === data ? draft.body : form?.body ?? savedDocument?.body ?? '');
   const edited = $derived(draftBody !== (savedDocument?.body ?? ''));
   let saving = $state(false);
-  let saveRequestError = $state<string>();
-  const saveErrorId = $derived(saveRequestError ?? form?.requestId);
-  const saveError = $derived(saveRequestError ? 'The save could not be confirmed. Try again or reopen the saved document.' : form?.message);
+  let saveRequestError = $state<{ message: string; requestId?: string; retry: boolean }>();
+  const saveErrorId = $derived(saveRequestError ? saveRequestError.requestId ?? data.requestId : form?.requestId);
+  const saveError = $derived(saveRequestError?.message ?? form?.message);
+  const retrySave = $derived(saveRequestError?.retry ?? form?.retrySave);
   const saveStatus = $derived(saving ? 'Saving…' : saveError ? '' : edited ? 'Unsaved changes' : savedDocument ? 'Saved' : '');
 
   const save: SubmitFunction = ({ formData, cancel }) => {
@@ -29,7 +30,14 @@
     return async ({ result, update }) => {
       try {
         if (result.type === 'error') {
-          saveRequestError = result.error?.requestId ?? crypto.randomUUID();
+          const requestId = result.error?.requestId;
+          const retry = result.status === undefined ? !requestId : result.status >= 500;
+          saveRequestError = {
+            requestId,
+            retry,
+            message: retry ? 'The save could not be confirmed. Try again or reopen the saved document.'
+              : result.error?.message ?? 'The save request was rejected.'
+          };
           return;
         }
         if (result.type === 'success' && result.data?.savedHead) {
@@ -71,9 +79,9 @@
         bind:value={() => draftBody, (body) => draft = { data, body }}></textarea>
       <input type="hidden" name="revision" value={form?.revision ?? savedDocument?.revision ?? ''} />
       <p class="feedback" role="status">{saveStatus}</p>
-      <p class="feedback" role="alert">{#if saveError}{savedDocument || form?.revision ? 'Save failed.' : 'Create document failed.'} {saveError} Request ID <code>{saveErrorId}</code>{/if}</p>
+      <p class="feedback" role="alert">{#if saveError}{savedDocument || form?.revision ? 'Save failed.' : 'Create document failed.'} {saveError} {saveRequestError && !saveRequestError.requestId ? 'Editor request ID' : 'Request ID'} <code>{saveErrorId}</code>{/if}</p>
       <div class="actions">
-        {#if canEdit}<button type="submit" aria-disabled={saving}>{saveRequestError || form?.retrySave ? (savedDocument || form?.revision ? 'Retry save' : 'Retry creating document') : savedDocument ? 'Save changes' : 'Create document'}</button>{/if}
+        {#if canEdit}<button type="submit" aria-disabled={saving}>{retrySave ? (savedDocument || form?.revision ? 'Retry save' : 'Retry creating document') : savedDocument ? 'Save changes' : 'Create document'}</button>{/if}
         {#if saveError && canEdit}<a href="/" data-sveltekit-reload>Reopen saved document</a>{/if}
       </div>
       {#if canExport && (savedDocument || form?.message)}
