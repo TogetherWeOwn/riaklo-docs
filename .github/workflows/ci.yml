@@ -125,6 +125,8 @@ jobs:
         run: node --test tests/api-errors.test.mjs
       - name: Exercise document permissions with D1 and fake body storage
         run: DOCS_WEB_BUNDLE="$RUNNER_TEMP/docs-web-worker" node --test tests/permissions.test.mjs
+      - name: Check the 1,000-document history and open latency budget
+        run: DOCS_WEB_BUNDLE="$RUNNER_TEMP/docs-web-worker" node --test tests/read-latency.test.mjs
       - run: node --test tests/support.test.mjs
       - name: Assemble and dry-run the release bundle
         working-directory: .
