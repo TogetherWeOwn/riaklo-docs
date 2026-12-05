@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use worker::*;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Head {
     id: Uuid,
     revision: Uuid,
@@ -85,21 +85,21 @@ impl Workspace {
             .await
             .map_err(|_| Error::from("Document body write failed"))?;
 
-        let revision = revision.to_string();
+        let id = head.as_ref().map_or_else(Uuid::new_v4, |head| head.id);
         let write = match head {
             Some(head) => self
                 .db
                 .prepare("UPDATE documents SET revision = ?, saved_at = CURRENT_TIMESTAMP WHERE owner = ? AND id = ? AND revision = ?")
-                .bind(&[revision.clone().into(), self.owner.clone().into(), head.id.to_string().into(), head.revision.to_string().into()])?,
+                .bind(&[revision.to_string().into(), self.owner.clone().into(), id.to_string().into(), head.revision.to_string().into()])?,
             None => self
                 .db
                 .prepare("INSERT INTO documents (id, revision, owner) VALUES (?, ?, ?) ON CONFLICT(owner) DO NOTHING")
-                .bind(&[Uuid::new_v4().to_string().into(), revision.clone().into(), self.owner.clone().into()])?,
+                .bind(&[id.to_string().into(), revision.to_string().into(), self.owner.clone().into()])?,
         };
         if write.run().await?.meta()?.and_then(|meta| meta.changes) != Some(1) {
             return Response::error("A newer revision exists.", 409);
         }
-        Response::from_json(&HeadResponse { revision })
+        Response::from_json(&Head { id, revision })
     }
 }
 
@@ -116,11 +116,6 @@ fn storage(env: &Env) -> Result<Client<WorkersTransport>> {
         WorkersTransport,
     )
     .map_err(|_| Error::from("Storage configuration invalid"))
-}
-
-#[derive(Serialize)]
-struct HeadResponse {
-    revision: String,
 }
 
 async fn route(mut req: Request, env: &Env) -> Result<Response> {

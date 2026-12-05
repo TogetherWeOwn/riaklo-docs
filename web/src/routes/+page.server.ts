@@ -32,18 +32,22 @@ export const load: PageServerLoad = async (event) => {
   };
 };
 
+function isUuid(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(value);
+}
+
 function validRevision(revision: string) {
-  return revision === '' || /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(revision);
+  return revision === '' || isUuid(revision);
 }
 
 async function submit(event: RequestEvent, subject: string, draft: DocumentWrite) {
   try {
     const response = await documentRequest(event, subject, { save: draft });
     if (response.status === 404) failRequest(event, 404, 'Document unavailable.');
-    return response.status;
+    return response;
   } catch (problem) {
     if (isHttpError(problem)) throw problem;
-    return 503;
+    return undefined;
   }
 }
 
@@ -55,7 +59,7 @@ export const actions: Actions = {
     if (!member.canEdit) failRequest(event, 403, 'You cannot import into this document.');
     const file = await readImportForm(event);
     if (!validRevision(file.revision)) failRequest(event, 400, 'Reopen the saved document before importing.');
-    const status = await submit(event, member.subject, file);
+    const status = (await submit(event, member.subject, file))?.status;
     if (status === 409) failRequest(event, 409, 'A newer revision exists. Reopen the saved document before importing.');
     if (status === 400) failRequest(event, 400, 'The file could not be read as Markdown or HTML.');
     if (status === 413) failRequest(event, 413, 'The imported document exceeds the 1 MB limit.');
@@ -69,11 +73,15 @@ export const actions: Actions = {
     const form = await readEditorForm(event);
     const body = (form.get('body') ?? '').replaceAll('\r\n', '\n');
     const revision = form.get('revision') ?? '';
-    const draft = { body, revision, requestId: event.locals.requestId };
+    const draft = {
+      body, revision, requestId: event.locals.requestId,
+      deniedSave: undefined as typeof event.locals.deniedSave
+    };
     if (!member?.canEdit) {
       event.locals.deniedSave = { signedIn: !!member, canExport: member?.canExport ?? false };
-      if (!member) return fail(401, { ...draft, message: 'Sign in again before saving. Copy your draft first.' });
-      return fail(403, { ...draft, message: 'You cannot save this document. Copy your draft to keep your changes.' });
+      const denied = { ...draft, deniedSave: event.locals.deniedSave };
+      if (!member) return fail(401, { ...denied, message: 'Sign in again before saving. Copy your draft first.' });
+      return fail(403, { ...denied, message: 'You cannot save this document. Copy your draft to keep your changes.' });
     }
     if (new TextEncoder().encode(body).length > maxDocumentBytes) {
       return fail(413, { ...draft, message: 'The document is over 1 MB. Shorten it and try again.' });
@@ -81,7 +89,8 @@ export const actions: Actions = {
     if (!validRevision(revision)) {
       return fail(400, { ...draft, message: 'Reopen the saved document before editing.' });
     }
-    const status = await submit(event, member.subject, draft);
+    const response = await submit(event, member.subject, draft);
+    const status = response?.status;
     if (status === 409) {
       return fail(409, { ...draft, message: 'A newer revision exists. Copy your draft, then reopen the saved document.' });
     }
@@ -91,7 +100,18 @@ export const actions: Actions = {
     if (status === 400 || status === 413) {
       return fail(status, { ...draft, message: 'Reopen the saved document and submit UTF-8 text up to 1 MB.' });
     }
-    if (status !== 200) return fail(503, { ...draft, message: 'Save could not be confirmed. Try again or reopen the saved document.' });
+    if (!response || status !== 200) {
+      return fail(503, { ...draft, message: 'Save could not be confirmed. Try again or reopen the saved document.' });
+    }
+    if (form.get('confirmation') === 'inline') {
+      try {
+        const { id, revision } = await response.json() as { id?: unknown; revision?: unknown };
+        if (isUuid(id) && isUuid(revision)) return { savedHead: { id, revision } };
+      } catch {
+        // The write may have succeeded even if its acknowledgement could not be read.
+      }
+      return fail(503, { ...draft, message: 'Save could not be confirmed. Reopen the saved document.' });
+    }
     redirect(303, '/');
   }
 };
