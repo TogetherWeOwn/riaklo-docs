@@ -31,7 +31,7 @@ export const load: PageServerLoad = async (event) => {
   }
   const frozen = !!member && readOnly(event);
   const canEdit = !!member?.canEdit && !frozen;
-  const document = member ? await readDocument(event, member.subject) : null;
+  const document = member && !event.locals.retrySave ? await readDocument(event, member.subject) : null;
   return {
     readOnlyMessage: frozen ? readOnlyMessage : undefined,
     enabled: true,
@@ -141,6 +141,7 @@ export const actions: Actions = {
       return fail(status, { ...draft, message: 'Reopen the saved document and submit UTF-8 text up to 1 MB.' });
     }
     if (!response || status !== 200) {
+      event.locals.retrySave = true;
       return fail(503, { ...draft, retrySave: true, message: 'Save could not be confirmed. Try again or reopen the saved document.' });
     }
     if (form.get('confirmation') === 'inline') {

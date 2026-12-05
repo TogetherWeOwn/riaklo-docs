@@ -28,7 +28,7 @@ export const handleError: HandleServerError = ({ error, event, kind }) => {
     if (kind === 'framework' && error.status >= 500) event.locals.dataFailureStatus = error.status;
   }
   return {
-    message: 'The request could not be completed.',
+    message: kind === 'app' && error.retry ? error.message : 'The request could not be completed.',
     requestId: event.locals.requestId
   };
 };

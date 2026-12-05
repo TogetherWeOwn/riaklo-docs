@@ -8,6 +8,7 @@ declare global {
       verifiedSession?: boolean;
       dataFailureStatus?: number;
       requestId: string;
+      retrySave?: boolean;
       deniedSave?: { signedIn: boolean; canExport: boolean };
     }
   }
