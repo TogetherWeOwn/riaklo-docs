@@ -23,10 +23,8 @@ secret and registration and verify their absence.
 The workflow checks the revision stamped on each Worker through the private API
 binding and runs a read-only schema query in the migrated test D1. It checks every application
 HTML route, including forced errors, for the registered Cloudflare beacon and
-checks the beacon Chromium submits. If Chromium cannot read the response, the
-test also verifies the collector accepts the captured browser payload over HTTPS
-and records both outcomes. It records deployed Logs and Traces
-settings, and prints the request IDs and Ray IDs. Use `t3-trace <request-id>` and
+waits for Cloudflare to accept a beacon from Chromium. It records deployed Logs
+and Traces settings, and prints the request IDs and Ray IDs. Use `t3-trace <request-id>` and
 `t3-trace <ray-id>` with the printed Worker name to verify the error log and trace.
 The test uses no account sessions or Kofra storage. After the smoke it deletes
 the Workers, database and any Web Analytics registration it created, and reads
