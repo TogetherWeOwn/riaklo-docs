@@ -5,4 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
-pulldown-cmark = { version = "0.13", default-features = false }
+ammonia = "4.2"
+htmd = "0.7"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+url = "2"

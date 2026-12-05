@@ -39,7 +39,8 @@ export default {
     response.headers.set('x-content-type-options', 'nosniff');
     response.headers.set('x-robots-tag', 'noindex, nofollow');
     if (env.GIT_SHA) response.headers.set('x-app-revision', env.GIT_SHA);
-    if (!response.body || !response.headers.get('content-type')?.startsWith('text/html')) return response;
+    if (!response.body || response.headers.has('content-disposition')
+      || !response.headers.get('content-type')?.startsWith('text/html')) return response;
     const rewriter = new HTMLRewriter().on('[data-request-id]', {
       element(element) { element.setInnerContent(id); }
     });

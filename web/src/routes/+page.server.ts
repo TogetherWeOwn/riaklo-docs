@@ -1,9 +1,9 @@
 import { error, fail, isHttpError, redirect } from '@sveltejs/kit';
-import { maxDocumentBytes, readEditorForm } from '#lib/server/form.ts';
+import { maxDocumentBytes, readEditorForm, readImportForm } from '#lib/server/form.ts';
 import { documentMember } from '#lib/server/account.ts';
-import { documentRequest, readDocument } from '#lib/server/document.ts';
+import { documentRequest, readDocument, type DocumentWrite } from '#lib/server/document.ts';
 import { failRequest, preview } from '#lib/server/platform.ts';
-import type { Actions, PageServerLoad } from './$types';
+import type { Actions, PageServerLoad, RequestEvent } from './$types';
 
 export const load: PageServerLoad = async (event) => {
   if (!preview(event)) return { enabled: false };
@@ -32,7 +32,37 @@ export const load: PageServerLoad = async (event) => {
   };
 };
 
+function validRevision(revision: string) {
+  return revision === '' || /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(revision);
+}
+
+async function submit(event: RequestEvent, subject: string, draft: DocumentWrite) {
+  try {
+    const response = await documentRequest(event, subject, { save: draft });
+    if (response.status === 404) failRequest(event, 404, 'Document unavailable.');
+    return response.status;
+  } catch (problem) {
+    if (isHttpError(problem)) throw problem;
+    return 503;
+  }
+}
+
 export const actions: Actions = {
+  import: async (event) => {
+    if (!preview(event)) failRequest(event, 404, 'Page unavailable.');
+    const member = await documentMember(event);
+    if (!member) failRequest(event, 401, 'Sign in before importing.');
+    if (!member.canEdit) failRequest(event, 403, 'You cannot import into this document.');
+    const file = await readImportForm(event);
+    if (!validRevision(file.revision)) failRequest(event, 400, 'Reopen the saved document before importing.');
+    const status = await submit(event, member.subject, file);
+    if (status === 409) failRequest(event, 409, 'A newer revision exists. Reopen the saved document before importing.');
+    if (status === 400) failRequest(event, 400, 'The file could not be read as Markdown or HTML.');
+    if (status === 413) failRequest(event, 413, 'The imported document exceeds the 1 MB limit.');
+    if (status === 422) failRequest(event, 422, 'The file has too many nested blocks. Simplify the document and try again.');
+    if (status !== 200) failRequest(event, 503, 'Import could not be confirmed. Try again.');
+    redirect(303, '/');
+  },
   save: async (event) => {
     if (!preview(event)) failRequest(event, 404, 'Page unavailable.');
     const member = await documentMember(event);
@@ -46,26 +76,22 @@ export const actions: Actions = {
       return fail(403, { ...draft, message: 'You cannot save this document. Copy your draft to keep your changes.' });
     }
     if (new TextEncoder().encode(body).length > maxDocumentBytes) {
-      return fail(413, { ...draft, message: 'The document is over 128 KiB. Shorten it and try again.' });
+      return fail(413, { ...draft, message: 'The document is over 1 MB. Shorten it and try again.' });
     }
-    if (revision && !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(revision)) {
+    if (!validRevision(revision)) {
       return fail(400, { ...draft, message: 'Reopen the saved document before editing.' });
     }
-    let response: Response;
-    try {
-      response = await documentRequest(event, member.subject, draft);
-    } catch (problem) {
-      if (isHttpError(problem)) throw problem;
-      return fail(503, { ...draft, message: 'Save could not be confirmed. Try again or reopen the saved document.' });
-    }
-    if (response.status === 404) failRequest(event, 404, 'Document unavailable.');
-    if (response.status === 409) {
+    const status = await submit(event, member.subject, draft);
+    if (status === 409) {
       return fail(409, { ...draft, message: 'A newer revision exists. Copy your draft, then reopen the saved document.' });
     }
-    if (response.status === 400) {
-      return fail(400, { ...draft, message: 'Reopen the saved document and submit UTF-8 text up to 128 KiB.' });
+    if (status === 422) {
+      return fail(422, { ...draft, message: 'The document has too many nested blocks. Simplify the document and try again.' });
     }
-    if (!response.ok) return fail(503, { ...draft, message: 'Save could not be confirmed. Try again.' });
+    if (status === 400 || status === 413) {
+      return fail(status, { ...draft, message: 'Reopen the saved document and submit UTF-8 text up to 1 MB.' });
+    }
+    if (status !== 200) return fail(503, { ...draft, message: 'Save could not be confirmed. Try again or reopen the saved document.' });
     redirect(303, '/');
   }
 };

@@ -10,7 +10,17 @@ export interface Document extends Draft {
   id: string;
 }
 
-export async function documentRequest(event: RequestEvent, subject: string, save?: Draft) {
+export interface DocumentWrite extends Draft {
+  format?: 'md' | 'html';
+}
+
+export type DownloadFormat = 'md' | 'html' | 'txt';
+
+type Operation = { save: DocumentWrite } | { download: DownloadFormat };
+
+export async function documentRequest(event: RequestEvent, subject: string, operation?: Operation) {
+  const save = operation && 'save' in operation ? operation.save : undefined;
+  const download = operation && 'download' in operation ? operation.download : undefined;
   const binding = event.locals.env.DOCUMENTS;
   if (!binding) failRequest(event, 503, 'The editor is temporarily unavailable.');
   const headers = new Headers({
@@ -22,7 +32,9 @@ export async function documentRequest(event: RequestEvent, subject: string, save
     failRequest(event, 404, 'Document unavailable.');
   }
   if (targets.length) headers.set('x-document-id', targets[0]);
-  if (save && save.revision) headers.set('if-match', save.revision);
+  if (save?.revision) headers.set('if-match', save.revision);
+  if (save?.format) headers.set('x-document-import', save.format);
+  if (download) headers.set('x-document-export', download);
   return binding.fetch('https://documents.internal/document', {
     headers, method: save ? 'PUT' : 'GET', body: save?.body
   });
