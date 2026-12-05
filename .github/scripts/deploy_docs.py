@@ -43,6 +43,8 @@ def production_config(role):
         raise RuntimeError(f"Checked-in production ingress must stay dormant ({role})")
     if any(config["vars"][flag] != "false" for flag in ("DOCS_TEST_ENABLED", "DATA_LIFECYCLE_ENABLED")):
         raise RuntimeError(f"Editor and data lifecycle must stay dormant ({role})")
+    if role == "api" and config["vars"]["REVISION_COMPACTION_ENABLED"] != "false":
+        raise RuntimeError("Revision compaction must remain dormant in the release profile.")
     if role == "web" and config["vars"]["SUPPORT_INTAKE_ENABLED"] != "false":
         raise RuntimeError("Support intake must stay dormant")
     return config

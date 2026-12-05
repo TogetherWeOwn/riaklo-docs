@@ -23,14 +23,16 @@ export const load: PageServerLoad = async (event) => {
       canExport: member.canExport
     });
   }
+  const document = member ? await readDocument(event, member.subject) : null;
   return {
     enabled: true,
     signedIn: !!member,
+    canViewVersions: document?.canViewVersions ?? false,
     canDelete: member?.canEdit && event.locals.env.DATA_LIFECYCLE_ENABLED === 'true',
     deletion: member ? event.url.searchParams.get('deletion') : null,
     canEdit: member?.canEdit ?? false,
     canExport: member?.canExport ?? false,
-    document: member ? await readDocument(event, member.subject) : null
+    document
   };
 };
 

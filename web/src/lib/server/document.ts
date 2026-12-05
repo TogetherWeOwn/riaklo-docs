@@ -17,7 +17,9 @@ export interface DocumentWrite extends Draft {
 export type DownloadFormat = 'md' | 'html' | 'txt';
 
 type Operation = { save: DocumentWrite; checkedAt: number } | { download: DownloadFormat }
-  | { remove: string; checkedAt: number };
+  | { remove: string; checkedAt: number }
+  | { versions: true }
+  | { versions: true; restore: string; revision: string; checkedAt: number };
 
 export async function documentRequest(event: RequestEvent, subject: string, operation?: Operation) {
   const save = operation && 'save' in operation ? operation.save : undefined;
@@ -35,14 +37,17 @@ export async function documentRequest(event: RequestEvent, subject: string, oper
   }
   if (targets.length) headers.set('x-document-id', targets[0]);
   if (operation && 'checkedAt' in operation) headers.set('x-write-checked-at', String(operation.checkedAt));
-  const revision = remove ?? save?.revision;
+  const versions = operation && 'versions' in operation;
+  const restore = operation && 'restore' in operation ? operation : undefined;
+  const revision = remove ?? save?.revision ?? restore?.revision;
+  if (restore) headers.set('x-restore-revision', restore.restore);
   if (revision) headers.set('if-match', revision);
   if (save?.format) headers.set('x-document-import', save.format);
   if (download) headers.set('x-document-export', download);
-  const response = await binding.fetch('https://documents.internal/document', {
-    headers, method: remove ? 'DELETE' : save ? 'PUT' : 'GET', body: save?.body
+  const response = await binding.fetch(versions ? 'https://documents.internal/versions' : 'https://documents.internal/document', {
+    headers, method: restore ? 'POST' : remove ? 'DELETE' : save ? 'PUT' : 'GET', body: save?.body
   });
-  if (targets.length && response.status === 404) {
+  if (!versions && targets.length && response.status === 404) {
     failRequest(event, 403, 'You do not have access to this document.');
   }
   return response;
@@ -52,5 +57,6 @@ export async function readDocument(event: RequestEvent, subject: string) {
   const response = await documentRequest(event, subject);
   if (response.status === 404) failRequest(event, 404, 'Document unavailable.');
   if (!response.ok) failRequest(event, 503, 'Could not open the saved document. Try again.');
-  return await response.json() as Document | null;
+  const document = await response.json() as Document | null;
+  return document && { ...document, canViewVersions: response.headers.get('x-version-history') === 'true' };
 }
