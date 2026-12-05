@@ -212,7 +212,11 @@ async fn route(mut req: Request, env: &Env) -> Result<Response> {
             .zip(head.as_ref())
             .is_none_or(|(id, head)| head.id != id)
         {
-            return Response::error("Document unavailable.", 404);
+            return if req.path() == "/versions" {
+                Response::error("You do not have access to this document.", 403)
+            } else {
+                Response::error("Document unavailable.", 404)
+            };
         }
     }
     if req.path() == "/versions" {
@@ -239,7 +243,13 @@ async fn route(mut req: Request, env: &Env) -> Result<Response> {
                         Err(error) => conversion_failure(error),
                     }
                 }
-                None => Response::from_json(&Document { id, revision, body }),
+                None => {
+                    let mut response = Response::from_json(&Document { id, revision, body })?;
+                    if versions::enabled(env) {
+                        response.headers_mut().set("x-version-history", "true")?;
+                    }
+                    Ok(response)
+                }
             }
         }
         Method::Put => {

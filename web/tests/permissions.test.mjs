@@ -89,7 +89,7 @@ test('document permission matrix on built Workers with D1 and fake body storage'
         compatibilityFlags: ['enable_ctx_exports'],
         ratelimits: { SIGNIN_RATE_LIMIT: { namespace_id: '1', simple: { limit: 1, period: 60 } } },
         bindings: {
-          DATA_LIFECYCLE_ENABLED: 'true', REVISION_COMPACTION_ENABLED: 'true', DOCS_TEST_ENABLED: 'true', DOCS_ORIGIN: origin, CORE_ISSUER: issuer,
+          DATA_LIFECYCLE_ENABLED: 'true', DOCS_TEST_ENABLED: 'true', DOCS_ORIGIN: origin, CORE_ISSUER: issuer,
           GIT_SHA: releaseRevision,
           CORE_CLIENT_ID: 'matrix', DOCS_COOKIE_KEY: key.toString('base64url'), CF_WEB_ANALYTICS_TOKEN: '0'.repeat(32)
         },
@@ -404,6 +404,14 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     await db.prepare('INSERT INTO retained_versions (owner, revision, expires, writing) VALUES (?, ?, 0, 0)')
       .bind(ownerKey, 'invalid-revision').run();
     const legacyApi = await mf.getWorker('api-legacy-expiry');
+    const legacyHeaders = { 'x-document-subject': 'owner' };
+    const legacyHead = await legacyApi.fetch('https://documents.internal/document', { headers: legacyHeaders });
+    assert.equal(legacyHead.status, 200);
+    assert.equal(legacyHead.headers.get('x-version-history'), null);
+    await legacyHead.body.cancel();
+    const legacyHistory = await legacyApi.fetch('https://documents.internal/versions', { headers: legacyHeaders });
+    assert.equal(legacyHistory.status, 404);
+    await legacyHistory.body.cancel();
     await legacyApi.scheduled({ cron: '*/5 * * * *' });
     assert.ok(!documents.has(prefix + tracked), 'Flag-off cleanup deletes expired confirmed versions');
     const remaining = await db.prepare('SELECT revision FROM retained_versions WHERE owner = ? AND expires <= 1').bind(ownerKey).all();
@@ -463,11 +471,14 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     const concurrentSave = call(`/?/save&document=${versionsHead.id}`, member, 303, { body: 'Concurrent save', revision: versionsHead.revision });
     await Promise.race([putStarted.promise, concurrentSave.then(() => assert.fail('Save never reached Kofra PUT'))]);
     try {
+      const markStarted = Math.floor(Date.now() / 1000);
       await tick();
-      const marked = await db.prepare('SELECT revision FROM retained_versions WHERE owner = ? AND compact_after IS NOT NULL')
+      const marked = await db.prepare('SELECT revision, compact_after FROM retained_versions WHERE owner = ? AND compact_after IS NOT NULL')
         .bind(ownerKey).all();
       assert.deepEqual(new Set(marked.results.map(row => row.revision)),
         new Set([0, 1, 3, 5, 7].map(i => revisions[i])));
+      assert.ok(marked.results.every(row => row.compact_after > markStarted + 125),
+        'Deletion starts after the restore authorization window, including clock skew');
       assert.equal(countObjects(), 16, 'Read grace keeps objects before the due time');
       await db.prepare('UPDATE retained_versions SET compact_after = 1 WHERE owner = ? AND compact_after IS NOT NULL').bind(ownerKey).run();
       failDeletes = true;
@@ -489,10 +500,12 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     }
     const afterConcurrent = await savedHead();
     assert.notEqual(afterConcurrent.revision, versionsHead.revision);
-    assert.ok((await call('/?document=' + versionsHead.id, member, 200)).text.includes('Concurrent save'));
+    const reloaded = await call('/?document=' + versionsHead.id, member, 200);
+    assert.ok(reloaded.text.includes('Concurrent save'));
+    assert.ok(reloaded.text.includes('href="/versions?document=' + versionsHead.id + '"'));
     const history = (await call('/versions?document=' + versionsHead.id, member, 200)).text;
     assert.ok(history.includes(revisions[2]) && !history.includes(revisions[0]));
-    await call('/versions?document=' + versionsHead.id, foreign, 404);
+    await call('/versions?document=' + versionsHead.id, foreign, 403);
     const restorePath = `/versions?/restore&document=${versionsHead.id}`;
     const restoreForm = (source, expected) => ({ revision: expected, restore: source });
     await call(restorePath, member, 409, restoreForm(revisions[2], versionsHead.revision));
