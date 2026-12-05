@@ -22,7 +22,7 @@
     "wrangler": "4.171.0"
   },
   "dependencies": {
-    "jose": "6.2.3",
+    "jose": "6.2.19",
     "openid-client": "6.9.1",
     "suite-web-shell": "github:TogetherWeOwn/riaklo#84375ce2b8506a6de5f5ae35aefea05f7c997709"
   },
