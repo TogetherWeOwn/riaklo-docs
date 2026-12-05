@@ -308,9 +308,15 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     const lane = 'docsperm';
 
     const prefix = `/fixture/lanes/${lane}/docs/${ownerKey}/`;
+    const controlOwner = createHash('sha256').update(issuer).update('\0').update('other').digest('hex');
+    const controlRevision = await db.prepare('SELECT revision FROM documents WHERE owner = ?').bind(controlOwner).first('revision');
+    const controlKey = `/fixture/lanes/${lane}/docs/${controlOwner}/${controlRevision}`;
+    const controlBody = documents.get(controlKey);
+    assert.ok(controlBody, 'The control member has a saved object');
     const countObjects = () => [...documents.keys()].filter(key => key.startsWith(prefix)).length;
     const verifyEmpty = async () => {
       assert.equal(countObjects(), 0);
+      assert.equal(documents.get(controlKey), controlBody, 'Keep the control member’s saved object');
       for (const table of ['documents', 'retained_versions', 'erasures']) {
         assert.equal(await db.prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE owner = ?`).bind(ownerKey).first('count'), 0);
       }
@@ -319,6 +325,7 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     const tick = () => apiWorker.scheduled({ cron: '*/5 * * * *' });
     const tracked = await db.prepare('SELECT revision FROM retained_versions WHERE owner = ?').bind(ownerKey).first('revision');
     assert.ok(tracked);
+    documents.set(`/fixture/lanes/${lane}/docs/!malformed`, 'Malformed fixture key');
     const orphan = prefix + randomUUID();
     documents.set(orphan, 'Legacy unpublished fixture');
     await db.prepare('UPDATE retained_versions SET expires = 1 WHERE owner = ? AND revision = ?').bind(ownerKey, tracked).run();
@@ -377,7 +384,12 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     await call('/?/save', member, 303, { body: 'New closure data', revision: '' });
     documents.set(prefix + randomUUID(), 'Interrupted before the metadata update');
     members.delete('owner');
-    closures.push({ id: 'a'.repeat(43), sub: 'owner', closed_at: Math.floor(Date.now() / 1000) - 300 });
+    const closure = { id: 'a'.repeat(43), sub: 'owner', closed_at: Math.floor(Date.now() / 1000) };
+    closures.push(closure);
+    await tick();
+    assert.equal(closures.length, 1, 'Keep the delivery during the write grace period');
+    assert.ok(countObjects() > 0, 'Keep stored objects during the write grace period');
+    closure.closed_at -= 300;
     failAck = true;
     await tick();
     await verifyEmpty();
