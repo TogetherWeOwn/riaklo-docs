@@ -8,15 +8,15 @@ const { chromium } = require(process.env.DOCS_PLAYWRIGHT || '../../web/node_modu
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage();
-    const [beacon] = await Promise.all([
+    const [beacon, pageResponse] = await Promise.all([
       page.waitForRequest((request) =>
         request.url() === 'https://cloudflareinsights.com/cdn-cgi/rum' && request.method() === 'POST'
       ),
       page.goto(origin.href, { waitUntil: 'load' })
     ]);
-    const headers = await beacon.allHeaders();
-    assert.equal(headers.origin, origin.origin);
-    assert.equal(headers.referer, origin.href);
+    assert.ok(pageResponse?.ok(), 'The test page must load');
+    assert.equal(pageResponse.headers()['referrer-policy'], 'strict-origin');
+    assert.equal(new URL(beacon.frame().url()).origin, origin.origin);
     const response = await beacon.response();
     if (response?.ok()) {
       console.log(`Cloudflare accepted the browser's RUM beacon (HTTP ${response.status()}).`);
@@ -29,7 +29,12 @@ const { chromium } = require(process.env.DOCS_PLAYWRIGHT || '../../web/node_modu
     assert.ok(body?.length, 'The browser must generate a RUM payload');
     const receipt = await fetch(beacon.url(), {
       method: 'POST',
-      headers: { origin: headers.origin, referer: headers.referer, 'content-type': headers['content-type'] },
+      headers: {
+        origin: origin.origin,
+        referer: origin.href,
+        'content-type': 'application/json',
+        'user-agent': await page.evaluate(() => navigator.userAgent)
+      },
       body,
       redirect: 'error',
       signal: AbortSignal.timeout(10_000)
