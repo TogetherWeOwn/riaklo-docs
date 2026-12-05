@@ -1,6 +1,7 @@
 import { env } from 'cloudflare:workers';
 import { error } from '@sveltejs/kit';
 import type { Handle, HandleServerError } from '@sveltejs/kit/hooks';
+import { readOnlyMessage } from '#lib/server/release-controls.ts';
 
 export const handle: Handle = async ({ event, resolve }) => {
   event.locals.env = env;
@@ -28,7 +29,7 @@ export const handleError: HandleServerError = ({ error, event, kind }) => {
     if (kind === 'framework' && error.status >= 500) event.locals.dataFailureStatus = error.status;
   }
   return {
-    message: kind === 'app' && error.retry ? error.message : 'The request could not be completed.',
+    message: kind === 'app' && (error.retry || error.message === readOnlyMessage) ? error.message : 'The request could not be completed.',
     requestId: event.locals.requestId
   };
 };
