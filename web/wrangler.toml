@@ -26,6 +26,7 @@ enabled = true
 APP_NAME = "Riaklo Docs"
 DOCS_TEST_ENABLED = "false"
 DATA_LIFECYCLE_ENABLED = "false"
+RELIABILITY_SIGNALS_ENABLED = "false"
 SUPPORT_INTAKE_ENABLED = "false"
 
 [env.production]
@@ -44,7 +45,12 @@ APP_NAME = "Riaklo Docs"
 DOCS_ORIGIN = "https://docs.riaklo.com"
 DOCS_TEST_ENABLED = "false"
 DATA_LIFECYCLE_ENABLED = "false"
+RELIABILITY_SIGNALS_ENABLED = "false"
 SUPPORT_INTAKE_ENABLED = "false"
+
+[[env.production.analytics_engine_datasets]]
+binding = "RELIABILITY_REQUESTS"
+dataset = "docs_production_requests"
 
 [[env.production.services]]
 binding = "DOCUMENTS"
