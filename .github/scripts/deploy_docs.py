@@ -21,15 +21,13 @@ from test_site_sweep import CF, Cloudflare, http
 ROOT = Path(__file__).resolve().parents[2]
 WRANGLER = os.environ.get("DOCS_WRANGLER", str(ROOT / "web/node_modules/.bin/wrangler"))
 BEACON = b"https://static.cloudflareinsights.com/beacon.min.js"
-RUM_SITES = "rum/site_info"
 WORKER_CONFIGS = {"web": ("web", "worker.js"), "api": ("workers/api", "index.js")}
 
 
-def cf(method, path, body=None, *, statuses=(200,), rum=False):
+def cf(method, path, body=None, *, statuses=(200,)):
     account = os.environ["CLOUDFLARE_ACCOUNT_ID"]
-    token = os.environ.get("CF_WEB_ANALYTICS_API_TOKEN") if rum else None
     status, envelope = http(method, f"{CF}/accounts/{account}/{path}",
-                            token or os.environ["CLOUDFLARE_API_TOKEN"], body)
+                            os.environ["CLOUDFLARE_API_TOKEN"], body)
     if status not in statuses or (status not in (204, 404) and envelope.get("success") is not True):
         raise RuntimeError(f"Cloudflare {method} {path} returned HTTP {status}")
     return status, envelope.get("result")
@@ -162,29 +160,15 @@ def worker_settings(config):
         print(f"{script}: Workers Logs and Traces enabled; workers.dev {ingress['enabled']}.", flush=True)
 
 
-def analytics_sites():
-    token = os.environ.get("CF_WEB_ANALYTICS_API_TOKEN") or os.environ["CLOUDFLARE_API_TOKEN"]
-    return Cloudflare(token, os.environ["CLOUDFLARE_ACCOUNT_ID"]).get_all(f"{RUM_SITES}/list")
-
-
-def site_host(entry):
-    return entry.get("host") or (entry.get("ruleset") or {}).get("host")
-
-
-def delete_and_verify(path, *, probe=None, rum=False):
-    cf("DELETE", path, statuses=(200, 204, 404), rum=rum)
-    status, _ = cf("GET", probe or path, statuses=(200, 404), rum=rum)
+def delete_and_verify(path, *, probe=None):
+    cf("DELETE", path, statuses=(200, 204, 404))
+    status, _ = cf("GET", probe or path, statuses=(200, 404))
     if status != 404:
         raise RuntimeError(f"Teardown did not remove {path}")
 
 
-def delete_analytics(tag):
-    cf("DELETE", f"{RUM_SITES}/{tag}", statuses=(200, 204, 404), rum=True)
-    if any(entry.get("site_tag") == tag for entry in analytics_sites()):
-        raise RuntimeError("Teardown did not remove the test Web Analytics registration")
-
-
 def stage(config, sha, key):
+    token = rum_token(os.environ.get("CF_WEB_ANALYTICS_TOKEN", ""))
     site = f"ts-riaklo-{key}"
     web, api = config["web"], config["api"]
     for role, settings in config.items():
@@ -204,23 +188,10 @@ def stage(config, sha, key):
     web["services"][0]["service"] = api["name"]
     database = api["d1_databases"][0]
     database["database_name"] = f"{site}-db"
-    configured_token = os.environ.get("CF_WEB_ANALYTICS_TOKEN")
-    if not configured_token and any(site_host(entry) == host for entry in analytics_sites()):
-        raise RuntimeError("The isolated Web Analytics registration already exists")
     with ExitStack() as cleanup:
         _, created = cf("POST", "d1/database", {"name": database["database_name"]}, statuses=(200, 201))
         database["database_id"] = str(uuid.UUID(created["uuid"]))
         cleanup.callback(delete_and_verify, f"d1/database/{database['database_id']}")
-        if configured_token:
-            token = rum_token(configured_token)
-        else:
-            _, analytics = cf("POST", RUM_SITES, {"host": host, "auto_install": False},
-                              statuses=(200, 201), rum=True)
-            tag = analytics["site_tag"]
-            if not re.fullmatch(r"[a-f\d]{32}", tag):
-                raise RuntimeError("Cloudflare did not return a valid Web Analytics site ID")
-            cleanup.callback(delete_analytics, tag)
-            token = rum_token(analytics["site_token"])
         for role in ("api", "web"):
             path = f"workers/scripts/{config[role]['name']}"
             cleanup.callback(delete_and_verify, path, probe=f"{path}/settings")
@@ -232,8 +203,7 @@ def stage(config, sha, key):
             raise RuntimeError("Isolated Workers may only use workers.dev")
         smoke(origin, sha, token)
         subprocess.run(["node", ROOT / ".github/scripts/check_docs_beacon.cjs", origin], check=True)
-    removed = "Workers and D1" if configured_token else "Workers, D1 and Web Analytics"
-    print(f"Swept and verified absence of {removed} for {site}.", flush=True)
+    print(f"Swept and verified absence of the Workers and D1 for {site}.", flush=True)
 
 
 def rum_token(token):
