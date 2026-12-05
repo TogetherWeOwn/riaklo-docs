@@ -113,6 +113,8 @@ jobs:
       - run: node --test ../workers/reliability/reliability.test.ts
       - run: npx --no-install wrangler deploy --config ../workers/reliability/wrangler.toml --env production --dry-run --outdir "$RUNNER_TEMP/reliability-worker"
       - run: npm run build
+      # Use the app's Worker wrapper around the SvelteKit adapter build.
+      - run: rm -f .wrangler/deploy/config.json
       - run: npx --no-install wrangler deploy --config wrangler.toml --env="" --dry-run --outdir "$RUNNER_TEMP/docs-web-worker"
       - run: RELIABILITY_WEB_BUNDLE="$RUNNER_TEMP/docs-web-worker" node --test tests/reliability.test.mjs
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
@@ -161,7 +163,7 @@ jobs:
           name: docs-release-worker
           path: ${{ runner.temp }}/docs-a11y
       - run: npx --no-install playwright install --with-deps chromium
-      - name: Check WCAG 2.2 AA, reflow and keyboard editing
+      - name: Check WCAG 2.2 AA, keyboard editing and the mobile performance budget
         env:
           A11Y_SHA: ${{ github.sha }}
         run: |
@@ -169,3 +171,5 @@ jobs:
           tar -xzf "$bundle/docs-release.tar.gz" -C "$bundle"
           A11Y_BUNDLE="$bundle/web" A11Y_ASSETS="$bundle/assets" \
             A11Y_API="$bundle/api" A11Y_MIGRATIONS="$bundle/migrations" npm run test:a11y
+          A11Y_BUNDLE="$bundle/web" A11Y_ASSETS="$bundle/assets" \
+            A11Y_API="$bundle/api" A11Y_MIGRATIONS="$bundle/migrations" npm run test:vitals
