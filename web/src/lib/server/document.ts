@@ -7,7 +7,7 @@ export interface Document {
 }
 
 export async function documentRequest(event: RequestEvent, subject: string, save?: Document) {
-  const binding = event.platform?.env.DOCUMENTS;
+  const binding = event.locals.env.DOCUMENTS;
   if (!binding) failRequest(event, 503, 'The editor is temporarily unavailable.');
   const headers = new Headers({
     'x-document-subject': subject,

@@ -67,4 +67,4 @@ jobs:
             GIT_TERMINAL_PROMPT=0 npm ci --no-audit --no-fund
       - run: npm run check
       - run: npm run build
-      - run: npx --no-install wrangler deploy --dry-run
+      - run: npx --no-install wrangler deploy --config wrangler.toml --dry-run

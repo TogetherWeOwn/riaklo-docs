@@ -1,6 +1,6 @@
-import { signedInSubject } from '$lib/server/account';
-import { readDocument } from '$lib/server/document';
-import { failRequest, preview } from '$lib/server/platform';
+import { signedInSubject } from '#lib/server/account.ts';
+import { readDocument } from '#lib/server/document.ts';
+import { failRequest, preview } from '#lib/server/platform.ts';
 import type { RequestHandler } from './$types';
 
 export const GET: RequestHandler = async (event) => {
