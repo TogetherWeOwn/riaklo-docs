@@ -34,7 +34,8 @@ export default {
     }
     response.headers.set('x-request-id', id);
     response.headers.set('cache-control', 'private, no-store');
-    response.headers.set('referrer-policy', 'no-referrer');
+    // Native form POSTs need their same-origin Origin header for CSRF checks.
+    response.headers.set('referrer-policy', 'same-origin');
     response.headers.set('x-content-type-options', 'nosniff');
     response.headers.set('x-robots-tag', 'noindex, nofollow');
     if (env.GIT_SHA) response.headers.set('x-app-revision', env.GIT_SHA);
