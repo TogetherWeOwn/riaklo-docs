@@ -5,6 +5,7 @@ import {
 } from 'openid-client';
 import { base64url, EncryptJWT, jwtDecrypt } from 'jose';
 import type { RequestEvent } from '@sveltejs/kit';
+import { admitMember } from './release-controls';
 import { failRequest } from './platform';
 
 const flowCookie = '__Host-document-signin';
@@ -100,7 +101,11 @@ export async function finishSignIn(event: RequestEvent) {
   const subject = tokens.claims()?.sub;
   if (!subject || !tokens.expires_in || tokens.expires_in < 1) throw new Error('Invalid core session');
   await fetchUserInfo(config, tokens.access_token, subject);
+  const member = await loadMember(event, subject, tokens.access_token);
+  if (!member) throw new Error('Invalid core session');
+  if (!await admitMember(event, subject, member.canEdit)) return false;
   await seal(event, sessionCookie, { subject, token: tokens.access_token }, Math.min(tokens.expires_in, 3600));
+  return true;
 }
 
 export function signOut(event: RequestEvent) {
@@ -123,8 +128,12 @@ async function coreGet(event: RequestEvent, path: string, token: string) {
 export async function documentMember(event: RequestEvent) {
   const session = await unseal(event, sessionCookie);
   if (typeof session?.subject !== 'string' || typeof session.token !== 'string') return null;
+  return loadMember(event, session.subject, session.token);
+}
 
-  const response = await coreGet(event, '/api/v1/account-session', session.token);
+async function loadMember(event: RequestEvent, subject: string, token: string) {
+
+  const response = await coreGet(event, '/api/v1/account-session', token);
   if (response.status === 401) {
     signOut(event);
     return null;
@@ -134,13 +143,13 @@ export async function documentMember(event: RequestEvent) {
     sub?: unknown; account_id?: unknown; delete_after?: unknown;
   } | null;
   const deadline = member?.delete_after;
-  if (!member || typeof member.sub !== 'string' || !member.sub || member.sub !== session.subject ||
+  if (!member || typeof member.sub !== 'string' || !member.sub || member.sub !== subject ||
       typeof member.account_id !== 'string' || !member.account_id ||
       (deadline !== null && (typeof deadline !== 'number' || !Number.isSafeInteger(deadline) || deadline <= 0))) {
     failRequest(event, 503, 'Could not verify your account. Try again.');
   }
 
-  const billing = await coreGet(event, '/billing/v1/entitlements', session.token);
+  const billing = await coreGet(event, '/billing/v1/entitlements', token);
   if (billing.status === 401) {
     signOut(event);
     return null;

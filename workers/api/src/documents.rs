@@ -69,6 +69,36 @@ impl Workspace {
         format!("{}/{revision}", self.prefix)
     }
 
+    async fn admission(&self, method: Method) -> Result<Response> {
+        let owner = self.owner.clone();
+        let lookup = match method {
+            Method::Post => {
+                self.db
+                    .prepare("INSERT INTO admissions (owner) SELECT ?1 WHERE NOT EXISTS (SELECT 1 FROM erasures WHERE owner = ?1 AND closing = 1) ON CONFLICT DO NOTHING")
+                    .bind(&[owner.clone().into()])?
+                    .run()
+                    .await?;
+                "SELECT owner FROM admissions WHERE owner = ?1 AND NOT EXISTS (SELECT 1 FROM erasures WHERE owner = ?1 AND closing = 1)"
+            }
+            // Saved work may predate admission, including writes during a rolling deploy.
+            Method::Get => "SELECT owner FROM admissions WHERE owner = ?1 UNION ALL SELECT owner FROM documents WHERE owner = ?1 LIMIT 1",
+            _ => return Response::error("Method not allowed.", 405),
+        };
+        let row = self
+            .db
+            .prepare(lookup)
+            .bind(&[owner.into()])?
+            .first::<String>(Some("owner"))
+            .await?;
+        if row.is_some() {
+            Ok(Response::empty()?.with_status(204))
+        } else if method == Method::Post {
+            Response::error("Account is closing.", 409)
+        } else {
+            Response::error("Sign-ups are paused.", 403)
+        }
+    }
+
     async fn head(&self) -> Result<Option<Head>> {
         self.db
             .prepare("SELECT id, revision FROM documents WHERE owner = ?1 AND NOT EXISTS (SELECT 1 FROM erasures WHERE owner = ?1)")
@@ -171,7 +201,11 @@ async fn route(mut req: Request, env: &Env) -> Result<Response> {
         let revision = env.var("GIT_SHA")?.to_string();
         return Response::ok(revision);
     }
-    if !matches!(req.path().as_str(), "/document" | "/versions") || !enabled(env) {
+    if !matches!(
+        req.path().as_str(),
+        "/document" | "/versions" | "/admission"
+    ) || !enabled(env)
+    {
         return Response::error("Unavailable.", 404);
     }
     // This Worker has no public ingress. The web service binding sends the
@@ -183,6 +217,9 @@ async fn route(mut req: Request, env: &Env) -> Result<Response> {
         return Response::error("Invalid session.", 401);
     }
     let workspace = Workspace::new(env, &subject)?;
+    if req.path() == "/admission" {
+        return workspace.admission(req.method()).await;
+    }
     if req.path() == "/document" && req.method() == Method::Delete {
         if !lifecycle::enabled(env) {
             return Response::error("Deletion is unavailable.", 404);

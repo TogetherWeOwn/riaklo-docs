@@ -7,6 +7,7 @@ import { EncryptJWT } from 'jose';
 import { convertV4MiniflareOptions, Miniflare, Response } from 'miniflare';
 
 const origin = 'https://ts-riaklo-docsperm-web.example.workers.dev';
+const readOnlyOrigin = 'https://ts-riaklo-docsreadonly-web.example.workers.dev';
 const issuer = 'https://ts-riaklo-docsperm-core.example.workers.dev';
 const storageOrigin = 'https://storage.example.test';
 const cookieName = '__Host-document-session';
@@ -42,6 +43,16 @@ async function checkSignInEdge(mf, origin, issuer) {
     const allowed = await auth(step, method);
     assert.equal(allowed.status, 303);
     checkAuthCookie(allowed, cookie, step === 'callback');
+    if (step === 'callback') {
+      assert.equal(allowed.headers.get('location'), '/?signin=failed');
+      const retry = await mf.dispatchFetch(origin + '/?signin=failed');
+      assert.equal(retry.status, 400);
+      const html = await retry.text();
+      assert.match(html, /Sign-in could not be completed/);
+      assert.match(html, /Retry sign-in/);
+      const requestId = retry.headers.get('x-request-id');
+      assert.ok(requestId && html.includes(requestId));
+    }
     if (step === 'start') {
       const authorization = new URL(allowed.headers.get('location'));
       assert.equal(authorization.origin, issuer);
@@ -177,11 +188,17 @@ test('document permission matrix on built Workers with D1 and fake body storage'
       }
     ]
   };
-  const [, apiConfig] = options.workers;
+  const [webConfig, apiConfig] = options.workers;
   options.workers.push({
     ...apiConfig,
     name: 'api-legacy-expiry',
     bindings: { ...apiConfig.bindings, REVISION_COMPACTION_ENABLED: 'false' }
+  });
+  options.workers.push({
+    ...webConfig,
+    name: 'web-read-only',
+    routes: [readOnlyOrigin + '/*'],
+    bindings: { ...webConfig.bindings, DOCS_ORIGIN: readOnlyOrigin, DOCS_READ_ONLY: 'true' }
   });
   const mf = new Miniflare(convertV4MiniflareOptions(options));
 
@@ -193,11 +210,11 @@ test('document permission matrix on built Workers with D1 and fake body storage'
       .encrypt(key);
     return `${cookieName}=${value}`;
   }
-  async function call(path, cookieValue, status, form) {
+  async function call(path, cookieValue, status, form, requestOrigin = origin) {
     const requestBody = form instanceof FormData
-      ? new Request(origin, { method: 'POST', body: form })
+      ? new Request(requestOrigin, { method: 'POST', body: form })
       : null;
-    const response = await mf.dispatchFetch(origin + path, {
+    const response = await mf.dispatchFetch(requestOrigin + path, {
       method: form ? 'POST' : 'GET',
       redirect: 'manual',
       headers: {
@@ -205,7 +222,7 @@ test('document permission matrix on built Workers with D1 and fake body storage'
         ...(cookieValue && { cookie: cookieValue }),
         // Public request headers must not impersonate the owner at the private binding.
         'x-document-subject': 'owner',
-        ...(form && { origin, 'content-type': requestBody?.headers.get('content-type') ?? 'application/x-www-form-urlencoded' })
+        ...(form && { origin: requestOrigin, 'content-type': requestBody?.headers.get('content-type') ?? 'application/x-www-form-urlencoded' })
       },
       body: requestBody ? await requestBody.arrayBuffer() : form && new URLSearchParams(form).toString()
     });
@@ -242,6 +259,28 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     await migration('0002_document_ids.sql');
     await migration('0003_data_lifecycle.sql');
     await migration('0004_revision_compaction.sql');
+    await migration('0005_admissions.sql');
+    const apiWorker = await mf.getWorker('api');
+    const admission = async (subject, method = 'GET') => {
+      const response = await apiWorker.fetch('https://documents.internal/admission', {
+        method, headers: { 'x-document-subject': subject, 'x-request-id': randomUUID() }
+      });
+      await response.body?.cancel();
+      return response.status;
+    };
+    const recordedAdmission = () =>
+      db.prepare('SELECT owner FROM admissions WHERE owner = ?').bind(ownerKey).first('owner');
+    assert.equal(await recordedAdmission(), ownerKey, 'Migration admits saved owners');
+    await db.prepare('DELETE FROM admissions WHERE owner = ?').bind(ownerKey).run();
+    assert.equal(await admission('owner'), 204, 'Pause admits saved owners from older sessions');
+    assert.equal(await admission('other'), 403);
+    assert.equal(await admission('owner', 'POST'), 204);
+    assert.equal(await admission('owner', 'POST'), 204, 'Enrollment can be retried');
+    assert.equal(await recordedAdmission(), ownerKey);
+    await db.prepare("INSERT INTO erasures (owner, token, ready_at, closing) VALUES (?, 'fixture', 0, 1)").bind(ownerKey).run();
+    assert.equal(await admission('owner', 'POST'), 409, 'Closure refuses enrollment');
+    await db.prepare('DELETE FROM erasures WHERE owner = ?').bind(ownerKey).run();
+
     const health = await call('/health', null, 200);
     assert.deepEqual(JSON.parse(health.text), { status: 'ok', revision: releaseRevision });
     assert.equal(health.response.headers.get('x-app-revision'), releaseRevision);
@@ -389,7 +428,6 @@ test('document permission matrix on built Workers with D1 and fake body storage'
         assert.equal(await db.prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE owner = ?`).bind(ownerKey).first('count'), 0);
       }
     };
-    const apiWorker = await mf.getWorker('api');
     const tick = () => apiWorker.scheduled({ cron: '*/5 * * * *' });
     const tracked = await db.prepare('SELECT revision FROM retained_versions WHERE owner = ?').bind(ownerKey).first('revision');
     assert.ok(tracked);
@@ -421,7 +459,9 @@ test('document permission matrix on built Workers with D1 and fake body storage'
 
     const beforeFailure = countObjects();
     await db.prepare("CREATE TRIGGER fixture_abort BEFORE UPDATE ON documents BEGIN SELECT RAISE(ABORT, 'fixture interruption'); END").run();
-    await call(save, member, 503, { body: 'Failed publish', revision: currentRevision });
+    const failedSave = await call(save, member, 503, { body: 'Failed publish', revision: currentRevision });
+    assert.match(failedSave.text, /Failed publish/);
+    assert.match(failedSave.text, /Retry save/);
     await db.prepare('DROP TRIGGER fixture_abort').run();
     assert.equal(countObjects(), beforeFailure + 1, 'The failed save left an object after PUT');
     const remove = `/?/delete&document=${target}`;
@@ -442,6 +482,7 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     const recreated = await db.prepare('SELECT id, revision FROM documents WHERE owner = ?').bind(ownerKey).first();
     const deleted = await call(`/?/delete&document=${recreated.id}`, member, 303, { revision: recreated.revision, confirm: 'yes' });
     assert.equal(deleted.response.headers.get('location'), '/?deletion=complete');
+    assert.equal(await admission('owner'), 204, 'Item deletion keeps enrollment');
     await verifyEmpty();
 
     const savedHead = () => db.prepare('SELECT id, revision FROM documents WHERE owner = ?').bind(ownerKey).first();
@@ -508,6 +549,15 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     await call('/versions?document=' + versionsHead.id, foreign, 403);
     const restorePath = `/versions?/restore&document=${versionsHead.id}`;
     const restoreForm = (source, expected) => ({ revision: expected, restore: source });
+    const frozenHistory = await call(`/versions?document=${versionsHead.id}`, member, 200, undefined, readOnlyOrigin);
+    assert.ok(!frozenHistory.text.includes('Restore as a new save'));
+    const beforeBlockedRestore = storageRequests;
+    const frozenRestore = await call(restorePath, member, 423, restoreForm(revisions[2], afterConcurrent.revision), readOnlyOrigin);
+    assert.match(frozenRestore.text, /The editor is temporarily read-only/);
+    assert.equal(storageRequests, beforeBlockedRestore, 'Read-only restore does not access object storage');
+    assert.equal((await savedHead()).revision, afterConcurrent.revision);
+    const frozenExport = await call(`/export?format=md&document=${versionsHead.id}`, member, 200, undefined, readOnlyOrigin);
+    assert.equal(frozenExport.text, 'Concurrent save');
     await call(restorePath, member, 409, restoreForm(revisions[2], versionsHead.revision));
     await call(restorePath, member, 404, restoreForm(revisions[0], afterConcurrent.revision));
     await db.prepare("CREATE TRIGGER fixture_abort BEFORE UPDATE ON documents BEGIN SELECT RAISE(ABORT, 'fixture interruption'); END").run();
@@ -562,6 +612,8 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     failAck = true;
     await tick();
     await verifyEmpty();
+    assert.equal(await recordedAdmission(), null, 'Account closure erases enrollment');
+    assert.equal(await admission('owner'), 403);
     assert.equal(closures.length, 1, 'Failed ACK leaves the delivery available');
     failAck = false;
     await tick();

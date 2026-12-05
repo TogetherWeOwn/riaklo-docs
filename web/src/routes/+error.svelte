@@ -13,4 +13,9 @@
 {:else}
   <a href="/">Return to the editor</a>
 {/if}
+{#if page.error?.retry === 'signin'}
+  <form method="POST" action="/auth/start"><button>Retry sign-in</button></form>
+{:else if page.error?.retry === 'open'}
+  <a href={page.url.pathname + page.url.search} data-sveltekit-reload>Retry opening the saved document</a>
+{/if}
 <p><a data-report-problem href="/support/report">Report a problem</a></p>

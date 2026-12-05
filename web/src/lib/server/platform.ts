@@ -4,6 +4,8 @@ export interface WorkerEnv {
   APP_NAME?: string;
   DATA_LIFECYCLE_ENABLED?: string;
   DOCS_TEST_ENABLED?: string;
+  DOCS_ENROLLMENT_PAUSED?: string;
+  DOCS_READ_ONLY?: string;
   DOCS_ORIGIN?: string;
   CORE_ISSUER?: string;
   CORE_CLIENT_ID?: string;
@@ -29,7 +31,7 @@ export function preview(event: RequestEvent) {
   return previewEnabled(event.locals.env, event.url);
 }
 
-export function failRequest(event: RequestEvent, status: number, message: string): never {
+export function failRequest(event: RequestEvent, status: number, message: string, retry?: App.Error['retry']): never {
   if (event.isDataRequest && status >= 500) event.locals.dataFailureStatus = status;
-  error(status, { message, requestId: event.locals.requestId });
+  error(status, { message, requestId: event.locals.requestId, retry });
 }
