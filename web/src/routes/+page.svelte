@@ -12,6 +12,7 @@
   const savedDocument = $derived(deniedSave ? null : confirmed?.data === data ? confirmed.document : data.document);
   let edited = $state(false);
   let saving = $state(false);
+  const saveStatus = $derived(saving ? 'Saving…' : form?.message ? '' : edited ? 'Unsaved changes' : savedDocument ? 'Saved' : '');
 
   const save: SubmitFunction = ({ formData, cancel }) => {
     if (saving || !canEdit) return cancel();
@@ -26,7 +27,10 @@
           confirmed = { data: submittedData, document: { id, revision, body } };
           edited = false;
         }
-        await update({ invalidateAll: false, reset: false });
+        const focused = document.activeElement;
+        await update({ refreshAll: false, reset: false, navigate: false });
+        if (result.type === 'success' && focused instanceof HTMLElement && focused.isConnected
+          && document.activeElement === document.body) focused.focus({ preventScroll: true });
       } finally {
         saving = false;
       }
@@ -51,20 +55,19 @@
         value={form?.body ?? savedDocument?.body ?? ''}
         oninput={(event) => edited = event.currentTarget.value !== (savedDocument?.body ?? '')}></textarea>
       <input type="hidden" name="revision" value={form?.revision ?? savedDocument?.revision ?? ''} />
-      {#if form?.message}
-        <p role="alert">{form.message} Request ID <code>{form.requestId}</code></p>
-      {:else}
-        <p role="status">{saving ? 'Saving…' : edited ? 'Unsaved changes' : savedDocument ? 'Saved' : ''}</p>
-      {/if}
+      <p class="feedback" role="status">{saveStatus}</p>
+      <p class="feedback" role="alert">{#if form?.message}{form.message} Request ID <code>{form.requestId}</code>{/if}</p>
       <div class="actions">
-        {#if canEdit}<button type="submit" disabled={saving}>{savedDocument ? 'Save changes' : 'Create document'}</button>{/if}
-        {#if canExport && (savedDocument || form?.message)}
-          <a href={`/export?format=txt${exportLink}`} download>Export text</a>
-          <a href={`/export?format=md${exportLink}`} download>Export Markdown</a>
-          <a href={`/export?format=html${exportLink}`} download>Export HTML</a>
-        {/if}
+        {#if canEdit}<button type="submit" aria-disabled={saving}>{savedDocument ? 'Save changes' : 'Create document'}</button>{/if}
         {#if form?.message && canEdit}<a href="/" data-sveltekit-reload>Reopen saved document</a>{/if}
       </div>
+      {#if canExport && (savedDocument || form?.message)}
+        <nav class="actions" aria-label="Export saved document">
+          <a href={`/export?format=txt${exportLink}`} download="document.txt">Export text</a>
+          <a href={`/export?format=md${exportLink}`} download="document.md">Export Markdown</a>
+          <a href={`/export?format=html${exportLink}`} download="document.html">Export HTML</a>
+        </nav>
+      {/if}
     </form>
   {/if}
   {#if canEdit}
@@ -110,13 +113,16 @@
     font: inherit;
     color: inherit;
     background: var(--suite-color-surface);
-    border: 1px solid currentColor;
+    border: 1px solid var(--suite-color-control-border);
     border-radius: 0.35rem;
   }
 
   label { display: block; margin-block-end: 0.25rem; }
+  input[type='file'] { max-inline-size: 100%; }
   button { font: inherit; padding-inline: var(--suite-space-2); cursor: pointer; }
+  button[aria-disabled='true'] { cursor: progress; }
   button, .actions a { min-block-size: 3rem; }
   .actions a { display: inline-flex; align-items: center; }
   .actions { display: flex; flex-wrap: wrap; gap: var(--suite-space-2); margin-block: var(--suite-space-2); }
+  .actions:empty, .feedback:empty { margin: 0; }
 </style>
