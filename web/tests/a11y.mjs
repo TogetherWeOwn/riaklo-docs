@@ -11,10 +11,32 @@ await runEditorAudit(async ({ page, context, open, audit, holdNextSave }) => {
 
   await editor.waitFor();
   await audit('New document');
-  await tabTo(page, editor);
-  await page.keyboard.insertText(draft);
+  const hydration = Promise.withResolvers();
+  const appScripts = url => url.pathname.startsWith('/_app/') && url.pathname.endsWith('.js');
+  await page.route(appScripts, async route => {
+    await hydration.promise;
+    await route.continue();
+  });
+  try {
+    await page.reload({ waitUntil: 'commit' });
+    await editor.waitFor();
+    await tabTo(page, editor);
+    await page.keyboard.insertText(draft);
+  } finally {
+    hydration.resolve();
+  }
   await status.filter({ hasText: /^Unsaved changes$/ }).waitFor();
+  await page.unroute(appScripts);
+  assert.equal(await editor.inputValue(), draft);
   await tabTo(page, create);
+  await page.route(url => url.search === '?/save', route => route.abort('failed'), { times: 1 });
+  await page.keyboard.press('Enter');
+  const failure = page.getByRole('alert').filter({ hasText: 'Create document failed.' });
+  await failure.waitFor();
+  assert.match(await failure.textContent(), /Request ID [a-f0-9-]{36}/);
+  assert.equal(await editor.inputValue(), draft);
+  const retry = page.getByRole('button', { name: 'Retry creating document', exact: true });
+  await assertFocused(retry);
   const allowSave = holdNextSave();
   try {
     await page.keyboard.press('Enter');

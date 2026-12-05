@@ -20,7 +20,10 @@ export const load: PageServerLoad = async (event) => {
     return { enabled: true, ...event.locals.deniedSave, canEdit: false, document: null };
   }
 
-  const member = await documentMember(event);
+  const member = await documentMember(event).catch((problem: unknown) => {
+    if (!isHttpError(problem) || problem.status < 500) throw problem;
+    failRequest(event, 503, 'Could not open the editor. Try again.', 'open');
+  });
   if (!member && event.url.searchParams.has('document')) failRequest(event, 401, 'Sign in before opening a document.');
   if (member && !member.canRead) {
     error(403, {
@@ -35,6 +38,7 @@ export const load: PageServerLoad = async (event) => {
   return {
     readOnlyMessage: frozen ? readOnlyMessage : undefined,
     enabled: true,
+    signinIssuer: member ? undefined : event.locals.env.CORE_ISSUER,
     signedIn: !!member,
     canViewVersions: document?.canViewVersions ?? false,
     canDelete: canEdit && event.locals.env.DATA_LIFECYCLE_ENABLED === 'true',

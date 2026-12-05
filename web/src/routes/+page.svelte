@@ -10,22 +10,32 @@
   const canEdit = $derived(!deniedSave && data.canEdit);
   const canExport = $derived(deniedSave?.canExport ?? data.canExport);
   const savedDocument = $derived(deniedSave ? null : confirmed?.data === data ? confirmed.document : data.document);
-  let edited = $state(false);
+  let draft = $state.raw<{ data: PageProps['data']; body: string }>();
+  const draftBody = $derived(draft?.data === data ? draft.body : form?.body ?? savedDocument?.body ?? '');
+  const edited = $derived(draftBody !== (savedDocument?.body ?? ''));
   let saving = $state(false);
-  const saveStatus = $derived(saving ? 'Saving…' : form?.message ? '' : edited ? 'Unsaved changes' : savedDocument ? 'Saved' : '');
+  let saveRequestError = $state<string>();
+  const saveErrorId = $derived(saveRequestError ?? form?.requestId);
+  const saveError = $derived(saveRequestError ? 'The save could not be confirmed. Try again or reopen the saved document.' : form?.message);
+  const saveStatus = $derived(saving ? 'Saving…' : saveError ? '' : edited ? 'Unsaved changes' : savedDocument ? 'Saved' : '');
 
   const save: SubmitFunction = ({ formData, cancel }) => {
     if (saving || !canEdit) return cancel();
     const body = String(formData.get('body') ?? '').replaceAll('\r\n', '\n');
     const submittedData = data;
     formData.set('confirmation', 'inline');
+    saveRequestError = undefined;
     saving = true;
     return async ({ result, update }) => {
       try {
+        if (result.type === 'error') {
+          saveRequestError = result.error?.requestId ?? crypto.randomUUID();
+          return;
+        }
         if (result.type === 'success' && result.data?.savedHead) {
           const { id, revision } = result.data.savedHead as Pick<Document, 'id' | 'revision'>;
           confirmed = { data: submittedData, document: { id, revision, body } };
-          edited = false;
+          draft = undefined;
         }
         const focused = document.activeElement;
         await update({ refreshAll: false, reset: false, navigate: false });
@@ -39,7 +49,12 @@
   const exportLink = $derived(savedDocument ? `&document=${savedDocument.id}` : '');
 </script>
 
-<svelte:head><title>{data.appName}</title></svelte:head>
+<svelte:head>
+  <title>{data.appName}</title>
+  {#if !signedIn && data.signinIssuer}
+    <link rel="preconnect" href={data.signinIssuer} />
+  {/if}
+</svelte:head>
 
 <h1 id="editor-heading">Your document</h1>
 {#if !data.enabled}
@@ -53,14 +68,13 @@
     <form method="POST" action={savedDocument ? `/?/save&document=${savedDocument.id}` : '/?/save'} aria-labelledby="editor-heading" use:enhance={save}>
       <label for="document">Document Markdown</label>
       <textarea id="document" name="body" rows="16" spellcheck="true" readonly={!canEdit || saving}
-        value={form?.body ?? savedDocument?.body ?? ''}
-        oninput={(event) => edited = event.currentTarget.value !== (savedDocument?.body ?? '')}></textarea>
+        bind:value={() => draftBody, (body) => draft = { data, body }}></textarea>
       <input type="hidden" name="revision" value={form?.revision ?? savedDocument?.revision ?? ''} />
       <p class="feedback" role="status">{saveStatus}</p>
-      <p class="feedback" role="alert">{#if form?.message}{form.revision ? 'Save failed.' : 'Create document failed.'} {form.message} Request ID <code>{form.requestId}</code>{/if}</p>
+      <p class="feedback" role="alert">{#if saveError}{savedDocument || form?.revision ? 'Save failed.' : 'Create document failed.'} {saveError} Request ID <code>{saveErrorId}</code>{/if}</p>
       <div class="actions">
-        {#if canEdit}<button type="submit" aria-disabled={saving}>{form?.retrySave ? (form.revision ? 'Retry save' : 'Retry creating document') : savedDocument ? 'Save changes' : 'Create document'}</button>{/if}
-        {#if form?.message && canEdit}<a href="/" data-sveltekit-reload>Reopen saved document</a>{/if}
+        {#if canEdit}<button type="submit" aria-disabled={saving}>{saveRequestError || form?.retrySave ? (savedDocument || form?.revision ? 'Retry save' : 'Retry creating document') : savedDocument ? 'Save changes' : 'Create document'}</button>{/if}
+        {#if saveError && canEdit}<a href="/" data-sveltekit-reload>Reopen saved document</a>{/if}
       </div>
       {#if canExport && (savedDocument || form?.message)}
         <nav class="actions" aria-label="Export saved document">
@@ -78,10 +92,10 @@
       <input id="import-file" name="file" type="file" aria-describedby="import-format-help" accept=".md,.markdown,.htm,.html" required />
       <p id="import-format-help">HTML imports keep text, links, lists, and basic formatting. Markdown imports display raw HTML as text.</p>
       <input type="hidden" name="revision" value={savedDocument?.revision ?? ''} />
-      <button type="submit" disabled={saving || edited || !!form?.message}>
+      <button type="submit" disabled={saving || edited || !!saveError}>
         {savedDocument ? 'Replace with imported file' : 'Import document'}
       </button>
-      {#if edited || form?.message}<p>Save your changes or reopen the saved document before importing.</p>{/if}
+      {#if edited || saveError}<p>Save your changes or reopen the saved document before importing.</p>{/if}
     </form>
   {/if}
   {#if data.deletion === 'requested'}
@@ -89,7 +103,7 @@
   {:else if data.deletion === 'complete'}
     <p role="status">Saved document deleted.</p>
   {/if}
-  {#if savedDocument && data.canViewVersions && !edited && !saving && !form?.message}
+  {#if savedDocument && data.canViewVersions && !edited && !saving && !saveError}
     <p><a href={`/versions?document=${savedDocument.id}`}>Version history</a></p>
   {/if}
   {#if savedDocument && data.canDelete && !saving}
