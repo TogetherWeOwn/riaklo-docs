@@ -21,7 +21,7 @@ type Operation = { save: DocumentWrite } | { download: DownloadFormat };
 export async function documentRequest(event: RequestEvent, subject: string, operation?: Operation) {
   const save = operation && 'save' in operation ? operation.save : undefined;
   const download = operation && 'download' in operation ? operation.download : undefined;
-  const binding = event.platform?.env.DOCUMENTS;
+  const binding = event.locals.env.DOCUMENTS;
   if (!binding) failRequest(event, 503, 'The editor is temporarily unavailable.');
   const headers = new Headers({
     'x-document-subject': subject,

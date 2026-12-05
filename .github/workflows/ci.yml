@@ -107,7 +107,7 @@ jobs:
             npm ci --no-audit --no-fund
       - run: npm run check
       - run: npm run build
-      - run: npx --no-install wrangler deploy --dry-run --outdir "$RUNNER_TEMP/docs-web-worker"
+      - run: npx --no-install wrangler deploy --config wrangler.toml --dry-run --outdir "$RUNNER_TEMP/docs-web-worker"
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: docs-api-worker

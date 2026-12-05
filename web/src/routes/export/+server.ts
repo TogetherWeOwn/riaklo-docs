@@ -1,6 +1,6 @@
-import { documentMember } from '$lib/server/account';
-import { documentRequest } from '$lib/server/document';
-import { failRequest, preview } from '$lib/server/platform';
+import { documentMember } from '#lib/server/account.ts';
+import { documentRequest } from '#lib/server/document.ts';
+import { failRequest, preview } from '#lib/server/platform.ts';
 import type { RequestHandler } from './$types';
 
 const contentTypes = {

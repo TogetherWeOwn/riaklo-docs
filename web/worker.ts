@@ -3,7 +3,7 @@ import errorPage from './src/error.html';
 import { reportProblemHref } from './src/lib/support';
 import type { WorkerEnv } from './src/lib/server/platform';
 // @ts-expect-error The adapter writes this module at build time.
-import app from './.svelte-kit/cloudflare-tmp/sveltekit.js';
+import app from './.svelte-kit/cloudflare/worker/index.js';
 
 export class RequestLog extends WorkerEntrypoint {
   write(requestId: string, status: number) {
@@ -24,7 +24,7 @@ export default {
     headers.set('x-request-id', id);
     let response: Response;
     try {
-      const result = await app.fetch(new Request(request, { headers }), env, ctx) as Response;
+      const result = await app.fetch(new Request(request, { headers }), env) as Response;
       response = new Response(result.body, result);
     } catch {
       response = failure(500);

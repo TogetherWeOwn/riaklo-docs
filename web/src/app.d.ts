@@ -1,13 +1,13 @@
-import type { WorkerEnv } from '$lib/server/platform';
+import type { WorkerEnv } from '#lib/server/platform.ts';
 
 declare global {
   namespace App {
     interface Error { message: string; requestId: string; canExport?: boolean }
     interface Locals {
+      env: WorkerEnv;
       requestId: string;
       deniedSave?: { signedIn: boolean; canExport: boolean };
     }
-    interface Platform { env: WorkerEnv }
   }
 }
 

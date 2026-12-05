@@ -12,9 +12,9 @@ const sessionCookie = '__Host-document-session';
 const cookieOptions = { path: '/', httpOnly: true, secure: true, sameSite: 'lax' } as const;
 
 function coreService(event: RequestEvent) {
-  const issuer = event.platform?.env.CORE_ISSUER;
-  const client = event.platform?.env.CORE_CLIENT_ID;
-  const binding = event.platform?.env.CORE_AUTH;
+  const issuer = event.locals.env.CORE_ISSUER;
+  const client = event.locals.env.CORE_CLIENT_ID;
+  const binding = event.locals.env.CORE_AUTH;
   if (!binding || !issuer || !/^https:\/\/[a-z\d.-]+\.workers\.dev$/.test(issuer) || !client) {
     failRequest(event, 503, 'Sign-in is temporarily unavailable.');
   }
@@ -41,7 +41,7 @@ function core(event: RequestEvent) {
 }
 
 function cookieKey(event: RequestEvent) {
-  const secret = event.platform?.env.DOCS_COOKIE_KEY;
+  const secret = event.locals.env.DOCS_COOKIE_KEY;
   if (!secret || !/^[A-Za-z0-9_-]{43}$/.test(secret)) {
     failRequest(event, 503, 'Sign-in is temporarily unavailable.');
   }
