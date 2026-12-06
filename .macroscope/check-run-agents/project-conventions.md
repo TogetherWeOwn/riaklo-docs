@@ -22,4 +22,10 @@ showToolCalls: true
 
 # Project conventions review
 
-TODO(owner): the conventions a reviewer agent must enforce, one bullet each.
+- The document head advances only on the expected revision; a failed write leaves the last confirmed body readable.
+- The API Worker trusts only the web Worker's binding.
+- A schema change is a new numbered migration; an applied migration is never edited.
+- Tokens, session cookies and storage credentials stay on the server; none reaches browser code.
+- Every error page and error response carries a request ID, and every page loads Cloudflare Web Analytics.
+- Tests and fixtures use synthetic members only.
+- No `unwrap()` or `unsafe` in non-test Rust.
