@@ -1,0 +1,4 @@
+interface:
+  display_name: "Riaklo Docs Testing"
+  short_description: "Verify Docs on an isolated test site"
+  default_prompt: "Use $test-app to verify the affected flow on an isolated Riaklo Docs test site."
