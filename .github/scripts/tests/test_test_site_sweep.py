@@ -162,5 +162,20 @@ class P(unittest.TestCase):
         rc, out = run(cf, "--apply", "--only", "ts-demo-pr1", prs={1: "closed"})
         self.assertEqual(rc, 0); self.assertNotIn("workers/domains/d9", cf.deleted)
 
+    def test_delete_site_removes_exactly_the_named_key_even_while_fresh(self):
+        cf = FakeCF(scripts=[{"id": "ts-demo-docspr1-web", "created_on": iso(1), "modified_on": iso(1)},
+                             {"id": "ts-demo-docspr1-api", "created_on": iso(1), "modified_on": iso(1)},
+                             {"id": "ts-demo-docspr12-web", "created_on": iso(1), "modified_on": iso(1)}],
+                    d1=[{"name": "ts-demo-docspr1-db", "uuid": "u1", "created_at": iso(1)}])
+        rc, out = run(cf, "--apply", "--key-prefix", "docs", "--only", "ts-demo-docspr1", "--delete-site")
+        self.assertEqual(rc, 0)
+        self.assertEqual(sorted(cf.deleted), ["d1/database/u1", "workers/scripts/ts-demo-docspr1-api?force=true",
+                                             "workers/scripts/ts-demo-docspr1-web?force=true"])
+    def test_delete_site_needs_apply_and_an_exact_key(self):
+        for args in (["--only", "ts-demo-docspr1", "--delete-site"], ["--apply", "--delete-site"],
+                     ["--apply", "--only", "ts-demo-docspr1-web", "--delete-site"]):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                run(FakeCF(), *args)
+
 if __name__ == "__main__":
     unittest.main()
