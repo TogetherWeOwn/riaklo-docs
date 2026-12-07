@@ -1,4 +1,4 @@
-"""Promote a checked Docs CI bundle or exercise it on an isolated test site."""
+"""Promote a checked Docs CI bundle to production or exercise it on an isolated test site."""
 
 import argparse
 from contextlib import ExitStack
@@ -172,7 +172,7 @@ def delete_and_verify(path, *, probe=None):
         raise RuntimeError(f"Teardown did not remove {path}")
 
 
-def stage(config, sha, key):
+def stage(config, sha, key, *, keep_site=False):
     token = rum_token(os.environ.get("CF_WEB_ANALYTICS_TOKEN", ""))
     site = f"ts-riaklo-{key}"
     web, api = config["web"], config["api"]
@@ -208,6 +208,14 @@ def stage(config, sha, key):
             raise RuntimeError("Isolated Workers may only use workers.dev")
         smoke(origin, sha, token)
         subprocess.run(["node", ROOT / ".github/scripts/check_docs_beacon.cjs", origin], check=True)
+        if keep_site:
+            # A PR preview stays up until its cleanup workflow deletes it.
+            cleanup.pop_all()
+    if keep_site:
+        with open(os.environ.get("GITHUB_OUTPUT", os.devnull), "a") as output:
+            output.write(f"web_url={origin}\n")
+        print(f"Kept {site} at {origin}.", flush=True)
+        return
     print(f"Swept and verified absence of the Workers and D1 for {site}.", flush=True)
 
 
@@ -222,18 +230,23 @@ def main():
     parser.add_argument("target", choices=("test", "production", "dry-run", "withdraw"))
     parser.add_argument("bundle", type=Path, nargs="?")
     parser.add_argument("--site-key", default="docsprodpipe")
+    parser.add_argument("--keep-site", action="store_true", help="leave the test site up after the smoke")
     args = parser.parse_args()
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    if args.target == "test" and os.environ.get("GIT_SHA"):
+        # A PR preview deploys the bundle CI built for the PR's commit from main's checkout.
+        sha = os.environ["GIT_SHA"]
+        if not re.fullmatch(r"[0-9a-f]{40}", sha):
+            parser.error("GIT_SHA must be a full commit SHA")
 
     if args.target in ("production", "withdraw"):
-        # The release workflow runs from main (scheduled or dispatched) or from a pushed
-        # stable tag, and checks out RELEASE_SHA: the commit the latest nightly shipped.
+        # Only the production workflow, running main's own commit, may change production.
         ref = os.environ.get("GITHUB_REF", "")
-        if ((ref != "refs/heads/main" and not re.fullmatch(r"refs/tags/v\d+\.\d+\.\d+", ref))
-                or os.environ.get("RELEASE_SHA") != sha
+        if (ref != "refs/heads/main"
+                or os.environ.get("GITHUB_SHA") != sha
                 or os.environ.get("GITHUB_WORKFLOW_REF") !=
-                f"{os.environ.get('GITHUB_REPOSITORY')}/.github/workflows/release.yml@{ref}"):
-            raise RuntimeError("Production changes require the protected release workflow")
+                f"{os.environ.get('GITHUB_REPOSITORY')}/.github/workflows/deploy-production.yml@{ref}"):
+            raise RuntimeError("Production changes require the deploy-production workflow")
     if args.target == "withdraw":
         web = production_config("web")
         host = urlsplit(web["vars"]["DOCS_ORIGIN"]).hostname
@@ -255,7 +268,7 @@ def main():
     if args.target == "test":
         if not re.fullmatch(r"docs[a-z0-9]{1,28}", args.site_key):
             parser.error("The test site needs a Docs row key")
-        stage(config, sha, args.site_key)
+        stage(config, sha, args.site_key, keep_site=args.keep_site)
         return
 
     if os.environ.get("DOCS_PRODUCTION_ENABLED") != "true":

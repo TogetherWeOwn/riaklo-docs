@@ -2,6 +2,16 @@
 
 Riaklo Docs is the documents app of the Riaklo suite (docs.riaklo.com). `web/` is the SvelteKit app that runs as the public web Worker; `workers/api/` is the private Rust document API Worker it reaches through a service binding; `crates/document-editor/` holds Markdown and HTML conversion; `workers/reliability/` is the scheduled uptime watch. Accounts, billing, entitlements and the shared web shell come from TogetherWeOwn/riaklo, pinned by tag (Rust) and commit (web).
 
+## Production facts
+
+- **Deploy path:** every merge to `main` deploys production with no approval, staging or schedule in front of it; `workflow_dispatch` redeploys `main`. [`.github/workflows/deploy-production.yml:63`] `if: github.repository == 'TogetherWeOwn/riaklo-docs' && github.ref == 'refs/heads/main'`
+- **One deploy at a time:** a running deploy is never cancelled and a newer merge waits behind it. [`.github/workflows/deploy-production.yml:70`] `cancel-in-progress: false`
+- **Deadline:** a deploy that runs past 15 minutes fails. [`.github/workflows/deploy-production.yml:65`] `timeout-minutes: 15`
+- **Dormant switch:** the deploy refuses until the `production` environment sets `DOCS_PRODUCTION_ENABLED=true`, so a merge deploys nothing while it is off. [`.github/scripts/deploy_docs.py:275`] `raise RuntimeError("The production release switch is off")`
+- **Live marker:** a successful deploy posts the `deploy / production` commit status, and release tags only label commits that carry it. [`.github/scripts/check-nightly-release.cjs:6`] `const DEPLOY_STATUS = "deploy / production";`
+- **Migrations:** D1 migrations apply in the deploy, so `Check` fails a PR whose migration is not expand/contract safe. [`.github/workflows/ci.yml:60`] `run: node .github/scripts/check-migrations.cjs`
+- **Previews:** the `preview` label deploys a PR's CI-built bundle to the workers.dev test site `ts-riaklo-docspr<N>`; closing the PR or removing the label deletes it, and a day without a push expires it. [`.github/workflows/preview.yml:203`] `--site-key "docspr$PR_NUMBER" --keep-site`
+
 ## What makes Riaklo Docs special?
 
 - Never lose a confirmed save: the D1 head only advances on the expected revision, and a failed write leaves the previous confirmed body readable.
@@ -31,6 +41,7 @@ Say member for a signed-in Riaklo account holder and operator for staff using op
 1. **Killing by pattern.** Never `pkill -f`, `pgrep | kill`, or `kill` a PID you found by matching a name, path, or worktree string. Your own agent process has this worktree's path in its argv, and this machine runs several other dev servers at once. Kill only a PID you captured at spawn, or the owner of your port from `ss -H -ltnp` after confirming `/proc/<pid>/cwd` is your worktree.
 1. A save writes an immutable Kofra object first and advances the D1 head only when the expected revision matches. Never update a document body in place.
 2. Production is dormant until the protected `production` environment sets `DOCS_PRODUCTION_ENABLED=true`. Do not switch it on from a branch or a test.
+1. Merging to `main` deploys production at once. Ship a D1 migration as add-only first and drop or rename in a later release (`-- contract: <release>`); there is no staging step to catch a bad one. Fix forward or merge a revert.
 3. Test sites live on workers.dev with hyphen-free `docs`-prefixed lane keys and synthetic members only; the hourly sweep deletes them.
 
 ## Hit every surface
@@ -88,8 +99,8 @@ Most code changes do not need an internal documentation change. Agents can read 
 - `workers/api/`: private Rust document API Worker and its D1 migrations.
 - `crates/document-editor/`: Markdown and HTML import and export.
 - `workers/reliability/`: scheduled uptime and 5xx watch.
-- `scripts/`: release bundle build and deploy, and the test-site smoke.
-- `.github/scripts/`: deploy and test-site sweep tools used by the release workflow.
+- `scripts/`: release bundle build, the production deploy, and the test-site smoke.
+- `.github/scripts/`: deploy, migration check and test-site sweep tools used by the deploy, preview and release workflows.
 
 ### Internal docs by area
 
