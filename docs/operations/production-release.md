@@ -62,13 +62,18 @@ scheduled work, also verify the first successful execution of each schedule.
 
 ## Rollback
 
-For a first release or a user-visible regression, cancel any running or queued
-production deploy and wait for it to stop. TODO(owner): the old Docs release
-workflow's `target=withdraw` dispatch is gone with the blueprint. Until a withdraw
-path is added, detach the public hostname from the web Worker in the Cloudflare
+For a user-visible regression, cancel any running or queued production deploy
+and wait for it to stop, then redeploy the previous stable release through the
+release workflow: re-run that tag's `Release` run
+(`gh run rerun <run-id> -R TogetherWeOwn/riaklo-docs`). It rebuilds the tagged
+commit and promotes it through the protected `production` environment. Agents
+may start it themselves. GitHub allows a re-run for 30 days after the original
+run. For a first release, which has no previous stable release, withdraw
+instead: detach the public hostname from the web Worker in the Cloudflare
 dashboard (Workers → riaklo-docs-web → Domains) and read back that the mapping is
-gone. `deploy_docs.py withdraw` still implements the detach and readback. The API, retained Worker versions and D1
-remain available to recover. Verify the hostname no longer serves the app and
+gone. `deploy_docs.py withdraw` implements the same detach and readback, but it
+runs only inside the protected release workflow. The API, retained Worker
+versions and D1 remain available to recover. Verify the hostname no longer serves the app and
 record the withdrawal and readback in the release record.
 
 For a subsequent recovery, revert to the last compatible web and API source

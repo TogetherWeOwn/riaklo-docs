@@ -10,7 +10,6 @@ Riaklo Docs is the documents app of the Riaklo suite (docs.riaklo.com). `web/` i
 - **Cheap to run.** A cost improvement that is worth doing is done now, even when today's saving is small.
 - **Accessible.** WCAG 2.2 AA in light and dark, keyboard first.
 - **Measured.** Cloudflare Web Analytics on every page, and a request ID on every error page that the team can look up.
-- TODO(owner): confirm the order of Fast, Cheap to run, Accessible and Measured.
 
 ## A note from Ricky
 
