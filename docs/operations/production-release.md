@@ -19,8 +19,8 @@ secret to the suite's shared staging beacon token for the account's
 
 The deploy checks the revision stamped on each Worker through the private API
 binding and runs a read-only schema query in the migrated test D1. It checks every application
-HTML route, including forced errors, for the registered Cloudflare beacon and
-waits for Cloudflare to accept a beacon from Chromium. It records deployed Logs
+HTML route, including forced errors, for the registered Cloudflare beacon and,
+except on a kept preview, waits for Cloudflare to accept a beacon from Chromium. It records deployed Logs
 and Traces settings, and prints the request IDs and Ray IDs. Use `t3-trace <request-id>` and
 `t3-trace <ray-id>` with the printed Worker name to verify the error log and trace.
 The test uses no account sessions or Kofra storage. A preview keeps its Workers and

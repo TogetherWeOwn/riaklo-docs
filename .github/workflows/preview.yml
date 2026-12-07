@@ -173,11 +173,6 @@ jobs:
           run-id: ${{ needs.resolve.outputs.run_id }}
           path: ${{ runner.temp }}/docs-preview
 
-      - name: Install Chromium
-        if: steps.current.outputs.current == 'true'
-        working-directory: web
-        run: npx --no-install playwright install --with-deps chromium
-
       # The previous site of this PR goes first: a push redeploys it from scratch.
       - name: Delete the previous preview
         if: steps.current.outputs.current == 'true'

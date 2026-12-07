@@ -207,10 +207,12 @@ def stage(config, sha, key, *, keep_site=False):
                for domain in cloudflare.get_all("workers/domains")):
             raise RuntimeError("Isolated Workers may only use workers.dev")
         smoke(origin, sha, token)
-        subprocess.run(["node", ROOT / ".github/scripts/check_docs_beacon.cjs", origin], check=True)
         if keep_site:
-            # A PR preview stays up until its cleanup workflow deletes it.
+            # A PR preview serves PR-built pages, so no browser opens it next to the credentials.
+            # The smoke above already checked the beacon tag. It stays up until its cleanup deletes it.
             cleanup.pop_all()
+        else:
+            subprocess.run(["node", ROOT / ".github/scripts/check_docs_beacon.cjs", origin], check=True)
     if keep_site:
         with open(os.environ.get("GITHUB_OUTPUT", os.devnull), "a") as output:
             output.write(f"web_url={origin}\n")

@@ -56,6 +56,10 @@ jobs:
     if: github.repository == 'TogetherWeOwn/riaklo-docs' && (github.event_name != 'schedule' || vars.PAUSE_NIGHTLY != 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    # isCommitLive reads the deploy / production commit status.
+    permissions:
+      contents: read
+      statuses: read
     outputs:
       ref: ${{ steps.resolve.outputs.ref }}
       nightly_version: ${{ steps.resolve.outputs.nightly_version }}
