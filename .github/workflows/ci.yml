@@ -121,6 +121,13 @@ jobs:
             exit 1
           fi
 
+      - name: Reject line-number citations
+        run: |
+          if git grep -nE '\.(rs|py|[cm]?js|ts|svelte|sh|sql|toml|ya?ml|json|md):[0-9-]+`' -- '*.md'; then
+            echo '::error::A cited line number goes stale when the file changes. Name the file and quote the code instead.'
+            exit 1
+          fi
+
       # The release scripts and the workflow safety rules are tested like any code
       # (the template repo runs the same node --test over .github/scripts in its Test job).
       - name: Test workflow scripts
