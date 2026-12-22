@@ -66,23 +66,87 @@ Before setting `DOCS_PRODUCTION_ENABLED=true`, record in the live release thread
 
 ## Rollback
 
-For a user-visible regression, merge a revert of the offending change to `main`:
-its deploy rebuilds and promotes the reverted commit. Run **Deploy production** on
-`main` (`gh workflow run deploy-production.yml -R TogetherWeOwn/riaklo-docs --ref main`)
-to redeploy the current commit without a new merge. For a first release, which has
-no previous deploy, withdraw instead: detach the public hostname from the web
-Worker in the Cloudflare dashboard (Workers → riaklo-docs-web → Domains) and read
-back that the mapping is gone. `deploy_docs.py withdraw` implements the same detach
-and readback, but it refuses outside `deploy-production.yml` on `main`. The API,
-retained Worker versions and D1 remain available to recover. Verify the hostname
-no longer serves the app and record the withdrawal and readback in the release
-record.
+### Never go back to an unsigned storage client
 
-For a subsequent recovery, revert to the last compatible web and API source
-together and check compatibility with the current D1 schema. If the schema
-requires restoration, use the rehearsed provider restore from the release record
-after checking for writes since the snapshot. Record that decision and the
-restoration readback before redeploying. Recheck both Worker revisions, D1 health,
-the error page and telemetry after restoring public ingress.
+Workers adds a `cache-control` header to storage requests, and Kofra refuses it
+unless the client signed it. With storage on, a build with an unsigned client
+still deploys green, and then every save and every open of a saved document fails.
+The release smoke never opens a saved document, so it does not notice. The
+`kofra-s3-v0.1.0` tag is unsigned.
+
+Do not merge a revert that moves the `kofra-s3` pin back, do not pin a core commit
+that dropped the signing, and do not promote an older Worker version built with
+either. To check a commit, take its `kofra-s3` revision from `Cargo.lock` and run
+this in a checkout of TogetherWeOwn/riaklo. No output means the client is
+unsigned.
+
+```sh
+git grep presign_get_no_store <core-commit> -- crates/kofra-s3/src/lib.rs
+```
+
+### Fix forward
+
+Prefer this while members can still work. Merge the fix, or a revert that leaves
+the storage client alone. The deploy rebuilds both Workers from that commit. To
+redeploy the current commit without a merge, run **Deploy production** on `main`
+(`gh workflow run deploy-production.yml -R TogetherWeOwn/riaklo-docs --ref main`).
+
+### Before you withdraw or roll back
+
+Set `DOCS_PRODUCTION_ENABLED` to `false` and wait for any running deploy to end.
+Otherwise the next merge puts `main` back and attaches the hostname again. Keep
+both Workers, their versions and D1.
+
+### Withdraw a first release
+
+The first release with the signed client has no earlier pair to go back to. Detach
+the public hostname from the web Worker in the Cloudflare dashboard (Workers →
+riaklo-docs-web → Domains). Read back that the mapping is gone and that the
+hostname no longer serves the app, and put both in the release record.
+`deploy_docs.py withdraw` implements the same detach and readback, but it refuses
+outside `deploy-production.yml` on `main`, and that workflow does not call it.
+
+Then fix forward. Merge the fix, check that nothing else uses the hostname,
+because the deploy takes it from another Worker or DNS record without asking, set
+`DOCS_PRODUCTION_ENABLED` to `true` and run **Deploy production** on `main`. It
+attaches the hostname again.
+
+### Roll the web and API Workers back as a pair
+
+Do this only when members cannot work and the fix has to wait.
+
+1. Find the last good version of each Worker in the release record or with
+   `versions list`. In the JSON, `GIT_SHA` names the commit it was built from.
+   Both versions must name the same commit, and that commit must pass the check
+   above.
+
+   ```sh
+   npx wrangler versions list --name riaklo-docs-web
+   npx wrangler versions view <version-id> --name riaklo-docs-web --json
+   npx wrangler versions list --name riaklo-docs-api
+   npx wrangler versions view <version-id> --name riaklo-docs-api --json
+   ```
+2. Detach the hostname as for a first release and wait until it no longer answers.
+   The Workers change one after the other, and members must not reach a mixed
+   pair.
+3. Roll both back.
+
+   ```sh
+   npx wrangler rollback <api-version-id> --name riaklo-docs-api
+   npx wrangler rollback <web-version-id> --name riaklo-docs-web
+   ```
+4. Run `npx wrangler deployments list --name <worker>` for both and check that the
+   newest deployment serves the chosen version at 100%.
+5. Attach the hostname to `riaklo-docs-web` again. `/health` must answer with that
+   commit, which it does only when both Workers and D1 agree. If anything is off,
+   detach it and fix forward.
+6. Keep `DOCS_PRODUCTION_ENABLED` at `false` until the fix is on `main`, because
+   the next deploy ships `main`.
+
+Migrations only add, so an earlier pair runs on the current D1 schema. If the
+schema still requires restoration, use the rehearsed provider restore from the
+release record after checking for writes since the snapshot. Record that decision
+and the restoration readback before restoring public ingress. Recheck both Worker
+revisions, D1 health, the error page and telemetry afterwards.
 
 Keep `REVISION_BYTES_ENABLED=false` in the checked-in profiles. Apply the additive revision body migration before deploying the Worker. If a later rollout enables optimized writes, retain this release or a later reader-capable API for rollback. Turning the flag off restores raw writes while preserving reads of compressed and shared revisions. Historical raw bodies remain readable.
