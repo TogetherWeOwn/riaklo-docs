@@ -521,12 +521,13 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     await staleSave.body?.cancel();
     assert.equal(storageRequests, beforeStaleSave, 'A stale reservation never reaches object storage');
     assert.deepEqual(await savedHead(), versionsHead);
-    const saveVia = (worker, ifMatch, text) => worker.fetch('https://documents.internal/document', {
+    const saveVia = (worker, ifMatch, text, save = '') => worker.fetch('https://documents.internal/document', {
       method: 'PUT',
       headers: {
         'x-document-subject': 'owner',
         'x-write-checked-at': String(Math.floor(Date.now() / 1000)),
-        'if-match': ifMatch
+        'if-match': ifMatch,
+        'x-save-id': save
       },
       body: text
     });
@@ -627,6 +628,40 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     await call(`/?/delete&document=${restored.id}`, member, 303, { revision: restored.revision, confirm: 'yes' });
     await verifyEmpty();
 
+
+    // A page names each save, so it knows its own save by ID and not by text.
+    const ids = Array.from({ length: 6 }, () => randomUUID());
+    const submit = (status, body, revision, save, ...sent) => call('/?/save', member, status,
+      [['body', body], ['revision', revision], ['save', save], ...sent.map(name => ['sent', name])]);
+    const savedText = async () => documents.get(prefix + (await savedHead()).revision);
+    await submit(303, 'One', '', ids[0]);
+    await submit(303, 'Two', ids[0], ids[1]);
+    await submit(303, 'Two', ids[0], ids[1]);
+    assert.equal((await savedHead()).revision, ids[1]);
+    assert.equal(countObjects(), 2, 'A repeated form stores nothing');
+    await submit(303, 'Two, three', ids[0], ids[2], ids[1]);
+    assert.equal(await savedText(), 'Two, three', 'A save whose reply was lost can be continued');
+    await submit(303, 'Two, three, four', ids[0], ids[2], ids[1]);
+    assert.equal(await savedText(), 'Two, three, four', 'The same page can be sent again with more text');
+    assert.equal(documents.get(prefix + ids[2]), 'Two, three', 'A stored revision is never rewritten');
+    await submit(303, 'Another device', (await savedHead()).revision, ids[3]);
+    await submit(303, 'Two, three', ids[3], ids[4]);
+    const restoredElsewhere = await submit(409, 'Two, three, five', ids[0], ids[5], ids[1], ids[2]);
+    assert.match(restoredElsewhere.text, /A newer revision exists/);
+    assert.equal((await savedHead()).revision, ids[4], 'The same text saved by another device is not overwritten');
+    await db.prepare("CREATE TRIGGER fixture_abort BEFORE UPDATE ON documents BEGIN SELECT RAISE(ABORT, 'fixture interruption'); END").run();
+    const unconfirmed = await submit(503, 'Six', ids[4], ids[5]);
+    await db.prepare('DROP TRIGGER fixture_abort').run();
+    assert.ok(unconfirmed.text.includes(`name="sent" value="${ids[5]}"`), 'The retry page lists the save it could not confirm');
+    assert.match((await submit(503, 'Six', ids[4], ids[5])).text, /Retry save/, 'A used ID can be retried and is not a conflict');
+    for (const [text, save, expected] of [['Seven', randomUUID(), 200], ['Eight', randomUUID(), 200], ['Seven', ids[5], 409], ['Nine', randomUUID(), 200]]) {
+      const response = await saveVia(bytesApi, (await savedHead()).revision, text, save);
+      assert.equal(response.status, expected, 'A used ID never becomes the head, which would block later saves');
+      await response.body?.cancel();
+    }
+    const named = await savedHead();
+    await call(`/?/delete&document=${named.id}`, member, 303, { revision: named.revision, confirm: 'yes' });
+    await verifyEmpty();
 
     await call('/?/save', member, 303, { body: 'Delete with in-flight save', revision: '' });
     const active = await db.prepare('SELECT id, revision FROM documents WHERE owner = ?').bind(ownerKey).first();
