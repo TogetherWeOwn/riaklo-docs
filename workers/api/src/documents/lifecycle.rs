@@ -67,7 +67,8 @@ impl Workspace {
                 "INSERT INTO retained_versions (owner, revision, expires, writing)
              SELECT ?1, ?2, unixepoch() + ?3, 1
              WHERE unixepoch() <= ?4 AND NOT EXISTS (SELECT 1 FROM erasures WHERE owner = ?1)
-             AND (SELECT revision FROM documents WHERE owner = ?1) IS ?5",
+             AND (SELECT revision FROM documents WHERE owner = ?1) IS ?5
+             ON CONFLICT DO NOTHING",
             )
             .bind(&[
                 self.owner.clone().into(),

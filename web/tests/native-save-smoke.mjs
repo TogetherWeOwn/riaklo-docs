@@ -52,7 +52,7 @@ async function check(browser, javaScriptEnabled) {
   await submit(first, await savePath(first), button, savedStatus);
   await first.getByRole('status').filter({ hasText: /^Saved$/ }).waitFor();
   assert.match(await savePath(first), /^\/\?\/save&document=[a-f\d-]{36}$/);
-  assert.notEqual(await editorForm(first).locator('input[name=revision]').inputValue(), await editorForm(second).locator('input[name=revision]').inputValue());
+  assert.notEqual(await editorForm(first).locator('[name=revision]').inputValue(), await editorForm(second).locator('[name=revision]').inputValue());
   await first.reload();
   assert.equal(hash(await editor(first).inputValue()), hash(winningDraft));
 

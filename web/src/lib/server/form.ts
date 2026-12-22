@@ -1,9 +1,10 @@
 import type { RequestEvent } from '@sveltejs/kit';
 import { failRequest } from './platform';
 
-// Match the API's UTF-8 document limit. Native editor forms can encode each newline as %0D%0A.
+// Match the API's UTF-8 document limit. Native editor forms can encode each newline as %0D%0A,
+// and list the ID of every save they could not confirm.
 export const maxDocumentBytes = 1_000_000;
-const maxEditorFormBytes = 6 * maxDocumentBytes + 256;
+const maxEditorFormBytes = 6 * maxDocumentBytes + 16 * 1024;
 const maxImportFormBytes = maxDocumentBytes + 16 * 1024;
 
 async function readForm(event: RequestEvent, limit: number) {

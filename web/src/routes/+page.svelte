@@ -16,6 +16,9 @@
   let recoveredRevision = $state<string>();
   let saving = $state(false);
   let saveRequestError = $state<{ message: string; requestId?: string; retry: boolean }>();
+  let saveId = $state<string>(crypto.randomUUID());
+  // The saves sent since the last confirmed one. A lost reply can leave any of them as the saved document.
+  let sent = $derived(form?.sent ?? []);
   const draftBody = $derived(draft?.data === data ? draft.body : form?.body ?? savedDocument?.body ?? '');
   const edited = $derived(draftBody !== (savedDocument?.body ?? ''));
   const revision = $derived(recoveredRevision ?? form?.revision ?? savedDocument?.revision ?? '');
@@ -27,14 +30,14 @@
   onMount(() => {
     const pending = readPendingSave(canEdit ? data.draftScope : undefined);
     if (!pending) return;
-    const sameDocument = pending.id === (savedDocument?.id ?? '');
-    if ((sameDocument || !pending.id) && savedDocument?.body === pending.body) {
+    sent = pending.sent ?? [];
+    if (savedDocument?.body === pending.body) {
       forgetPendingSave();
       return;
     }
     draft = { data, body: pending.body };
     recoveredRevision = pending.revision;
-    const retry = sameDocument && pending.revision === (savedDocument?.revision ?? '');
+    const retry = [pending.revision, ...sent].includes(savedDocument?.revision ?? '');
     saveRequestError = {
       retry,
       message: retry ? 'Your previous save was interrupted. Retry to save your draft.'
@@ -47,8 +50,9 @@
     const body = String(formData.get('body') ?? '').replaceAll('\r\n', '\n');
     const submittedData = data;
     formData.set('confirmation', 'inline');
-    if (retrySave) formData.set('replay', 'yes');
-    rememberPendingSave(data.draftScope, { id: savedDocument?.id ?? '', revision, body });
+    sent = [...new Set([...formData.getAll('sent'), formData.get('save')].map(String))];
+    rememberPendingSave(data.draftScope, { revision: String(formData.get('revision') ?? ''), body, sent });
+    saveId = crypto.randomUUID();
     saveRequestError = undefined;
     saving = true;
     return async ({ result, update }) => {
@@ -104,7 +108,20 @@
       <label for="document">Document Markdown</label>
       <textarea id="document" name="body" rows="16" spellcheck="true" readonly={!canEdit || saving}
         bind:value={() => draftBody, (body) => draft = { data, body }}></textarea>
-      <input type="hidden" name="revision" value={revision} />
+      <input type="hidden" name="save" value={saveId} />
+      {#each sent as id (id)}<input type="hidden" name="sent" value={id} />{/each}
+      {#key confirmed}
+        <!-- Going back restores typed text on a page that opened the latest save. A restored select keeps the page from
+          claiming that save: it returns to its old value, or to its first option when the page no longer has that value. -->
+        <select name="revision" hidden>
+          <option value=""></option>
+          <option value={revision} selected></option>
+        </select>
+        <select name="sent" hidden>
+          <option value={saveId} selected></option>
+          {#if savedDocument}<option value={savedDocument.revision}></option>{/if}
+        </select>
+      {/key}
       <p class="feedback" role="status">{saveStatus}</p>
       <p class="feedback" role="alert">{#if saveError}{savedDocument || revision ? 'Save failed.' : 'Create document failed.'} {saveError} {saveRequestError && !saveRequestError.requestId ? 'Editor request ID' : 'Request ID'} <code>{saveErrorId}</code>{/if}</p>
       <div class="actions">

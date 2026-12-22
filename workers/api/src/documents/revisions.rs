@@ -84,13 +84,16 @@ impl Workspace {
         let revision = revision.to_string();
         // Install the reference only from a confirmed, usable revision. An
         // expired or marked revision cannot acquire new references while its
-        // object is being deleted. Publish the reference and head atomically.
+        // object is being deleted. A save ID that already has a version keeps
+        // its reference, so both statements refuse it. Otherwise the head would
+        // move back to that version. Publish the reference and head atomically.
         let reference = self.db.prepare(
             "INSERT INTO revision_bodies (owner, revision, digest, body_revision)
              SELECT b.owner, ?1, b.digest, b.body_revision FROM revision_bodies b
              JOIN documents h ON h.owner = b.owner
              WHERE b.owner = ?2 AND h.id = ?3 AND h.revision = ?4 AND b.digest = ?5
                AND unixepoch() <= ?6 AND NOT EXISTS (SELECT 1 FROM erasures WHERE owner = ?2)
+               AND NOT EXISTS (SELECT 1 FROM retained_versions WHERE owner = ?2 AND revision = ?1)
                AND (b.revision = h.revision OR EXISTS (
                  SELECT 1 FROM retained_versions v WHERE v.owner = b.owner AND v.revision = b.revision
                    AND v.writing = 0 AND v.saved_at IS NOT NULL AND v.compact_after IS NULL
@@ -111,6 +114,7 @@ impl Workspace {
                 "UPDATE documents SET revision = ?1, saved_at = CURRENT_TIMESTAMP
              WHERE owner = ?2 AND id = ?3 AND revision = ?4
                AND EXISTS (SELECT 1 FROM revision_bodies WHERE owner = ?2 AND revision = ?1)
+               AND NOT EXISTS (SELECT 1 FROM retained_versions WHERE owner = ?2 AND revision = ?1)
              RETURNING id, revision",
             )
             .bind(&[revision.into(), owner.into(), id.into(), expected.into()])?;

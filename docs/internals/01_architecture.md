@@ -9,3 +9,4 @@
 ## Durable decisions
 
 - The head advances only on the expected revision, so two editors never overwrite each other silently, and a failed write leaves the last confirmed body readable.
+- A page names each save, and the name becomes the revision. A page that lost a reply knows its own save by that name, never by its text, because another device can save the same text.
