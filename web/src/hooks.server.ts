@@ -11,10 +11,11 @@ export const handle: Handle = async ({ event, resolve }) => {
   }
   const response = await resolve(event);
   const { env: bindings, verifiedSession, dataFailureStatus } = event.locals;
-  if (bindings.RELIABILITY_SIGNALS_ENABLED === 'true' && verifiedSession && !event.isSubRequest) {
+  const finishedSignIn = event.route.id === '/auth/[step]' && dataFailureStatus === undefined;
+  if (bindings.RELIABILITY_SIGNALS_ENABLED === 'true' && verifiedSession && !finishedSignIn && !event.isSubRequest) {
     try {
       // SvelteKit can serialize a failed page load in a successful data response.
-      const status = response.ok ? dataFailureStatus ?? response.status : response.status;
+      const status = response.status < 400 ? dataFailureStatus ?? response.status : response.status;
       bindings.RELIABILITY_REQUESTS?.writeDataPoint({ indexes: ['signed_in'], doubles: [status] });
     } catch {
       // Analytics delivery must not change the application's response.

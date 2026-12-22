@@ -81,32 +81,34 @@ impl Workspace {
     }
 
     async fn admission(&self, method: Method) -> Result<Response> {
-        let owner = self.owner.clone();
-        let lookup = match method {
+        match method {
             Method::Post => {
                 self.db
                     .prepare("INSERT INTO admissions (owner) SELECT ?1 WHERE NOT EXISTS (SELECT 1 FROM erasures WHERE owner = ?1 AND closing = 1) ON CONFLICT DO NOTHING")
-                    .bind(&[owner.clone().into()])?
+                    .bind(&[self.owner.clone().into()])?
                     .run()
                     .await?;
-                "SELECT owner FROM admissions WHERE owner = ?1 AND NOT EXISTS (SELECT 1 FROM erasures WHERE owner = ?1 AND closing = 1)"
             }
-            // Saved work may predate admission, including writes during a rolling deploy.
-            Method::Get => "SELECT owner FROM admissions WHERE owner = ?1 UNION ALL SELECT owner FROM documents WHERE owner = ?1 LIMIT 1",
+            Method::Get => {}
             _ => return Response::error("Method not allowed.", 405),
-        };
-        let row = self
+        }
+        // Saved work may predate admission, including writes during a rolling deploy.
+        let state = self
             .db
-            .prepare(lookup)
-            .bind(&[owner.into()])?
-            .first::<String>(Some("owner"))
+            .prepare(
+                "SELECT CASE
+                    WHEN EXISTS (SELECT 1 FROM erasures WHERE owner = ?1 AND closing = 1) THEN 'closing'
+                    WHEN EXISTS (SELECT 1 FROM admissions WHERE owner = ?1)
+                      OR EXISTS (SELECT 1 FROM documents WHERE owner = ?1) THEN 'admitted'
+                    ELSE 'absent' END AS state",
+            )
+            .bind(&[self.owner.clone().into()])?
+            .first::<String>(Some("state"))
             .await?;
-        if row.is_some() {
-            Ok(Response::empty()?.with_status(204))
-        } else if method == Method::Post {
-            Response::error("Account is closing.", 409)
-        } else {
-            Response::error("Sign-ups are paused.", 403)
+        match state.as_deref() {
+            Some("admitted") => Ok(Response::empty()?.with_status(204)),
+            Some("absent") if method == Method::Get => Response::error("Sign-ups are paused.", 403),
+            _ => Response::error("Account is closing.", 409),
         }
     }
 
