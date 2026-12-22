@@ -16,6 +16,9 @@ A PR labeled `preview` deploys the bundle CI built to a fresh `docspr<N>` lane
 and `CLOUDFLARE_API_TOKEN` for Workers and D1. Set its `CF_WEB_ANALYTICS_TOKEN`
 secret to the suite's shared staging beacon token for the account's
 `<account>.workers.dev` suffix. Every Docs lane reuses that registration.
+The lane gets its own D1 database. All Docs lanes share one test sign-in rate limit
+and one test request dataset, separate from production's. The deploy stops if a
+production setting has no test value.
 
 The deploy checks the revision stamped on each Worker through the private API
 binding and runs a read-only schema query in the migrated test D1. It checks every application
