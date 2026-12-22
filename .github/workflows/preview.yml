@@ -20,6 +20,7 @@ jobs:
   # Finds the CI run to deploy and drops stale events: the PR must still be open,
   # labeled and at the commit CI built, with a bundle that has not expired. It holds
   # no credentials beyond the read-only workflow token.
+  # Each PR's CI builds its own merge, so a run of a branch with two PRs is refused.
   resolve:
     name: Resolve the CI bundle
     if: >-
@@ -27,7 +28,9 @@ jobs:
         github.event_name == 'workflow_run' &&
         github.event.workflow_run.event == 'pull_request' &&
         github.event.workflow_run.conclusion == 'success' &&
-        github.event.workflow_run.head_repository.full_name == github.repository
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.pull_requests[0] != null &&
+        github.event.workflow_run.pull_requests[1] == null
       ) || (
         github.event_name == 'pull_request_target' &&
         github.event.label.name == 'preview' &&
@@ -54,11 +57,11 @@ jobs:
           RUN_ID: ${{ github.event.workflow_run.id }}
         run: |
           skip() { echo "$1"; echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0; }
-          [ -n "$PR_NUMBER" ] || skip "No pull request is attached to this run."
           if [ "$EVENT" = pull_request_target ]; then
-            RUN_ID=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$HEAD_SHA&event=pull_request&status=success&per_page=1" \
-              --jq '.workflow_runs[0].id // empty')
-            [ -n "$RUN_ID" ] || skip "CI has not passed for $HEAD_SHA yet; the preview deploys when it does."
+            runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$HEAD_SHA&event=pull_request&status=success&per_page=100")
+            RUN_ID=$(jq -r --arg repo "$GITHUB_REPOSITORY" --argjson pr "$PR_NUMBER" '
+              first(.workflow_runs[] | select(.head_repository.full_name == $repo and [.pull_requests[].number] == [$pr]).id) // empty' <<< "$runs")
+            [ -n "$RUN_ID" ] || skip "CI has no successful run at $HEAD_SHA for PR #$PR_NUMBER alone; the preview deploys when it does."
           fi
           pr=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json state,labels,headRefOid)
           jq -e --arg sha "$HEAD_SHA" '.state == "OPEN" and .headRefOid == $sha and any(.labels[]; .name == "preview")' <<< "$pr" > /dev/null \
@@ -134,8 +137,9 @@ jobs:
       PR_NUMBER: ${{ needs.resolve.outputs.pr }}
       HEAD_SHA: ${{ needs.resolve.outputs.sha }}
     steps:
-      # This job queued behind any teardown for the PR, so read the state again:
-      # a PR closed or unlabeled while it waited must not get a site back.
+      # This job queued behind any teardown for the PR, so read the state again. It may
+      # also have taken that teardown's pending slot, so a PR closed or unlabeled while
+      # it waited loses its site here.
       - id: current
         name: Confirm the PR is still current
         env:
@@ -147,10 +151,21 @@ jobs:
           else
             echo "PR #$PR_NUMBER is no longer open, labeled preview and at $HEAD_SHA; not deploying."
             echo "current=false" >> "$GITHUB_OUTPUT"
+            gone=$(jq '.state != "OPEN" or all(.labels[]; .name != "preview")' <<< "$pr")
+            clear_label=$(jq '.state != "OPEN" and any(.labels[]; .name == "preview")' <<< "$pr")
+            printf 'gone=%s\nclear_label=%s\n' "$gone" "$clear_label" >> "$GITHUB_OUTPUT"
           fi
 
+      # Before the delete, so a deleted site never leaves its label for a reopened PR to
+      # deploy from, and a label added while the delete runs is kept as a new request.
+      - name: Clear the label of a closed PR
+        if: steps.current.outputs.clear_label == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label preview
+
       - name: Checkout main
-        if: steps.current.outputs.current == 'true'
+        if: steps.current.outputs.current == 'true' || steps.current.outputs.gone == 'true'
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ github.event.repository.default_branch }}
@@ -175,11 +190,18 @@ jobs:
 
       # The previous site of this PR goes first: a push redeploys it from scratch.
       - name: Delete the previous preview
-        if: steps.current.outputs.current == 'true'
+        if: steps.current.outputs.current == 'true' || steps.current.outputs.gone == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: python3 .github/scripts/test_site_sweep.py --project riaklo --key-prefix docs --only "ts-riaklo-docspr$PR_NUMBER" --delete-site --apply
+
+      # As in preview-cleanup.yml: the label is what makes a later teardown retry.
+      - name: Restore the teardown marker after a failed delete
+        if: (failure() || cancelled()) && steps.current.outputs.gone == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --add-label preview
 
       - id: deploy
         name: Deploy and smoke-test the preview

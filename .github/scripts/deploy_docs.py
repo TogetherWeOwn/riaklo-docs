@@ -22,6 +22,20 @@ ROOT = Path(__file__).resolve().parents[2]
 WRANGLER = os.environ.get("DOCS_WRANGLER", str(ROOT / "web/node_modules/.bin/wrangler"))
 BEACON = b"https://static.cloudflareinsights.com/beacon.min.js"
 WORKER_CONFIGS = {"web": ("web", "worker.js"), "api": ("workers/api", "index.js")}
+# Every Worker in the account that names a rate-limit namespace or a dataset shares it.
+TEST_RATE_LIMITS = {"SIGNIN_RATE_LIMIT": "21309"}
+TEST_DATASETS = {"RELIABILITY_REQUESTS": "docs_test_requests"}
+# The bindings stage() gives a test site its own value for, with the fields of each.
+TEST_BINDINGS = {
+    "web": {
+        "services": {"DOCUMENTS": {"binding", "service"}},
+        "ratelimits": dict.fromkeys(TEST_RATE_LIMITS, {"name", "namespace_id", "simple"}),
+        "analytics_engine_datasets": dict.fromkeys(TEST_DATASETS, {"binding", "dataset"}),
+    },
+    "api": {"d1_databases": {"DOCUMENTS_DB": {"binding", "database_name", "database_id", "migrations_dir"}}},
+}
+TEST_SETTINGS = {"name", "main", "compatibility_date", "compatibility_flags", "workers_dev", "preview_urls",
+                 "routes", "assets", "observability", "triggers", "vars", "find_additional_modules"}
 
 
 def cf(method, path, body=None, *, statuses=(200,)):
@@ -38,6 +52,8 @@ def production_config(role):
     config = tomllib.loads((ROOT / relative / "wrangler.toml").read_text())
     production = config.pop("env")["production"]
     config.pop("build", None)
+    # Wrangler does not inherit bindings, so a missing production limit must not become the local one.
+    config.pop("ratelimits", None)
     config.update(production)
     if config["workers_dev"] or config["preview_urls"] or config["routes"]:
         raise RuntimeError(f"Checked-in production ingress must stay dormant ({role})")
@@ -172,7 +188,33 @@ def delete_and_verify(path, *, probe=None):
         raise RuntimeError(f"Teardown did not remove {path}")
 
 
+def isolate(config):
+    """Give a test site its own rate limits and datasets, or refuse a setting it would share with production."""
+    faults = []
+    for role, settings in config.items():
+        bindings = TEST_BINDINGS[role]
+        for section, expected in bindings.items():
+            entries = settings.get(section, [])
+            found = {entry.get("binding", entry.get("name")): entry.keys() for entry in entries}
+            if found != expected or len(entries) != len(expected):
+                faults.append(f"{role} {section} must be exactly {', '.join(expected)}")
+        faults += [f"{role} {name} has no test value" for name in settings.keys() - TEST_SETTINGS - bindings.keys()]
+        faults += [f"{role} {name} has no test value" for name, value in settings["vars"].items()
+                   if value not in ("true", "false") and name not in ("APP_NAME", "DOCS_ORIGIN", "GIT_SHA")]
+        faults += [f"{role} {signal} has no test destination" for signal in ("logs", "traces")
+                   if "destinations" in settings["observability"].get(signal, {})]
+    if faults:
+        raise RuntimeError(f"The test site cannot be isolated from production: {'; '.join(sorted(faults))}")
+    for section, key, field, values in (("ratelimits", "name", "namespace_id", TEST_RATE_LIMITS),
+                                        ("analytics_engine_datasets", "binding", "dataset", TEST_DATASETS)):
+        for entry in config["web"][section]:
+            if entry[field] == values[entry[key]]:
+                raise RuntimeError(f"Production uses the test value of {entry[key]}")
+            entry[field] = values[entry[key]]
+
+
 def stage(config, sha, key, *, keep_site=False):
+    isolate(config)
     token = rum_token(os.environ.get("CF_WEB_ANALYTICS_TOKEN", ""))
     site = f"ts-riaklo-{key}"
     web, api = config["web"], config["api"]
