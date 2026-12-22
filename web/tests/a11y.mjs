@@ -48,6 +48,10 @@ await runEditorAudit(async ({ page, context, open, audit, holdNextSave }) => {
   assert.equal(await editor.inputValue(), draft);
   const retry = page.getByRole('button', { name: 'Retry creating document', exact: true });
   await assertFocused(retry);
+  await page.reload();
+  await page.getByRole('alert').filter({ hasText: 'Your previous save was interrupted.' }).waitFor();
+  assert.equal(await editor.inputValue(), draft);
+  await tabTo(page, retry);
   const allowSave = holdNextSave();
   try {
     await page.keyboard.press('Enter');
