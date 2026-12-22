@@ -79,10 +79,39 @@ await runEditorAudit(async ({ page, context, open, audit, holdNextSave }) => {
   await audit('Saved document at desktop width');
   await page.setViewportSize({ width: 320, height: 800 });
 
+  const saveRequest = url => url.search.startsWith('?/save');
+  const deliver = async route => {
+    const request = route.request();
+    const ok = await page.evaluate(async ([url, body]) =>
+      (await fetch(url, { method: 'POST', body: new URLSearchParams(body) })).ok, [request.url(), request.postData()]);
+    assert.equal(ok, true);
+  };
+  // A browser repeats a request once when a reused connection drops before the reply.
+  await page.route(saveRequest, async route => {
+    await deliver(route);
+    await route.continue();
+  }, { times: 1 });
+  await editor.fill(draft + '\n\nSent twice');
+  await save.click();
+  await status.filter({ hasText: /^Saved$/ }).waitFor();
+  // The server stores this save, its reply is lost, and the member keeps writing.
+  await page.route(saveRequest, async route => {
+    await deliver(route);
+    await route.abort('failed');
+  }, { times: 1 });
+  const stored = draft + '\n\nStored without a reply';
+  await editor.fill(stored);
+  await save.click();
+  await failure.waitFor();
+  await editor.fill(stored + '\n\nWritten before the retry');
+  await page.getByRole('button', { name: 'Retry save', exact: true }).click();
+  await status.filter({ hasText: /^Saved$/ }).waitFor();
+
   const other = await context.newPage();
   try {
     await other.goto(page.url());
     await other.getByRole('status').filter({ hasText: /^Saved$/ }).waitFor();
+    assert.equal(await other.getByRole('textbox', { name: 'Document Markdown' }).inputValue(), stored + '\n\nWritten before the retry');
     await editor.fill(draft + '\n\nConfirmed edit');
     await save.click();
     await status.filter({ hasText: /^Saved$/ }).waitFor();

@@ -315,6 +315,13 @@ test('document permission matrix on built Workers with D1 and fake body storage'
       assert.equal(result.response.headers.get('content-disposition'), `attachment; filename="document.${format}"`);
     }
     await call(save, owner, 409, { ...draft, body: 'stale' });
+    await call(save, owner, 303, draft);
+    const headRevision = await db.prepare('SELECT revision FROM documents WHERE owner = ?').bind(ownerKey).first('revision');
+    const headObject = `/fixture/lanes/docsperm/docs/${ownerKey}/${headRevision}`;
+    documents.delete(headObject);
+    const unread = await call(save, owner, 503, { ...draft, body: 'Retry while the saved text cannot be read' });
+    assert.match(unread.text, /Retry save/);
+    documents.set(headObject, draft.body);
     await call('/?/save', other, 303, { body: 'Other owned document' });
 
     const beforeDenials = storageRequests;
