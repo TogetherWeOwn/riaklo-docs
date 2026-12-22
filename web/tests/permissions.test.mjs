@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { EncryptJWT } from 'jose';
 import { convertV4MiniflareOptions, Miniflare, Response } from 'miniflare';
+import { unstable_splitSqlQuery } from 'wrangler';
 
 const origin = 'https://ts-riaklo-docsperm-web.example.workers.dev';
 const readOnlyOrigin = 'https://ts-riaklo-docsreadonly-web.example.workers.dev';
@@ -249,23 +250,20 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     await checkSignInEdge(mf, origin, issuer);
 
     const db = await mf.getD1Database('DOCUMENTS_DB', 'api');
-    const migration = async name => {
-      const sql = await readFile(new URL(`../../workers/api/migrations/${name}`, import.meta.url), 'utf8');
-      const statements = sql.replace(/^--.*$/gm, '').split(/;(?=\s*(?:CREATE|INSERT|UPDATE|DROP|ALTER|$))/i);
-      await db.batch(statements.filter(part => part.trim()).map(part => db.prepare(part)));
+    const migrations = resolve('../workers/api/migrations');
+    const [first, ...rest] = (await readdir(migrations)).filter(name => name.endsWith('.sql')).sort();
+    const migrate = async name => {
+      const statements = unstable_splitSqlQuery(await readFile(resolve(migrations, name), 'utf8'));
+      await db.batch(statements.map(statement => db.prepare(statement)));
     };
     await call('/health', null, 503);
-    await migration('0001_documents.sql');
+    await migrate(first);
     // Simulate a saved document from before document IDs were introduced.
     const id = randomUUID();
     const ownerKey = createHash('sha256').update(issuer).update('\0').update('owner').digest('hex');
     await db.prepare('INSERT INTO documents (owner, revision) VALUES (?, ?)').bind(ownerKey, id).run();
     documents.set(`/fixture/lanes/docsperm/docs/${ownerKey}/${id}`, 'Confidential fixture v1');
-    await migration('0002_document_ids.sql');
-    await migration('0003_data_lifecycle.sql');
-    await migration('0004_revision_compaction.sql');
-    await migration('0005_admissions.sql');
-    await migration('0006_revision_bodies.sql');
+    for (const name of rest) await migrate(name);
     const apiWorker = await mf.getWorker('api');
     const admission = async (subject, method = 'GET') => {
       const response = await apiWorker.fetch('https://documents.internal/admission', {
