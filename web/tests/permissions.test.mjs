@@ -654,12 +654,27 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     await db.prepare('DROP TRIGGER fixture_abort').run();
     assert.ok(unconfirmed.text.includes(`name="sent" value="${ids[5]}"`), 'The retry page lists the save it could not confirm');
     assert.match((await submit(503, 'Six', ids[4], ids[5])).text, /Retry save/, 'A used ID can be retried and is not a conflict');
-    for (const [text, save, expected] of [['Seven', randomUUID(), 200], ['Eight', randomUUID(), 200], ['Seven', ids[5], 409], ['Nine', randomUUID(), 200]]) {
-      const response = await saveVia(bytesApi, (await savedHead()).revision, text, save);
-      assert.equal(response.status, expected, 'A used ID never becomes the head, which would block later saves');
+    const superseded = randomUUID();
+    let latest = 'Two, three';
+    for (const [text, save, expected] of [
+      ['Seven', superseded, 200], ['Eight', randomUUID(), 200], ['Nine', randomUUID(), 200],
+      ['Ten', superseded, 409], ['Seven', superseded, 409], ['Eight', superseded, 409], ['Nine', superseded, 200],
+      ['Ten', ids[5], 409], ['Seven', ids[5], 409],
+      ['Eight', randomUUID(), 200], ['Ten', randomUUID(), 200]
+    ]) {
+      const before = await savedHead();
+      const response = await saveVia(bytesApi, before.revision, text, save);
+      assert.equal(response.status, expected, `${text}: a save ID that already has a version stores nothing`);
       await response.body?.cancel();
+      if (expected === 200) latest = text;
+      else assert.deepEqual(await savedHead(), before, 'A refused save leaves the saved document alone');
+      assert.equal((await call('/export?format=md', member, 200)).text, latest);
     }
     const named = await savedHead();
+    assert.ok((await call('/', member, 200)).text.includes('Ten</textarea>'));
+    await call(`/versions?/restore&document=${named.id}`, member, 303, restoreForm(superseded, named.revision));
+    assert.equal((await call('/export?format=md', member, 200)).text, 'Seven', 'A stored version keeps its own text');
+    named.revision = (await savedHead()).revision;
     await call(`/?/delete&document=${named.id}`, member, 303, { revision: named.revision, confirm: 'yes' });
     await verifyEmpty();
 
