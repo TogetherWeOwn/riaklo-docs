@@ -1,6 +1,6 @@
 <script lang="ts">
   import { enhance, type SubmitFunction } from '$app/forms';
-  import { onMount, tick } from 'svelte';
+  import { onMount } from 'svelte';
   import { forgetPendingSave, readPendingSave, rememberPendingSave } from '#lib/pending-save.ts';
   import type { Document } from '#lib/server/document.ts';
   import type { PageProps } from './$types';
@@ -16,8 +16,9 @@
   let recoveredRevision = $state<string>();
   let saving = $state(false);
   let saveRequestError = $state<{ message: string; requestId?: string; retry: boolean }>();
-  // Every text sent since the last confirmed save. A lost reply can leave any of them as the saved document.
-  let sent: string[] = [];
+  let saveId = $state<string>(crypto.randomUUID());
+  // The saves sent since the last confirmed one. A lost reply can leave any of them as the saved document.
+  let sent = $derived(form?.sent ?? []);
   const draftBody = $derived(draft?.data === data ? draft.body : form?.body ?? savedDocument?.body ?? '');
   const edited = $derived(draftBody !== (savedDocument?.body ?? ''));
   const revision = $derived(recoveredRevision ?? form?.revision ?? savedDocument?.revision ?? '');
@@ -27,20 +28,16 @@
   const saveStatus = $derived(saving ? 'Saving…' : saveError ? '' : edited ? 'Unsaved changes' : savedDocument ? 'Saved' : '');
 
   onMount(() => {
-    if (form?.retrySave) sent = [form.body];
     const pending = readPendingSave(canEdit ? data.draftScope : undefined);
     if (!pending) return;
-    const sameDocument = pending.id === (savedDocument?.id ?? '');
-    const savedBody = sameDocument || !pending.id ? savedDocument?.body : undefined;
-    if (savedBody === pending.body) {
+    sent = pending.sent ?? [];
+    if (savedDocument?.body === pending.body) {
       forgetPendingSave();
       return;
     }
     draft = { data, body: pending.body };
-    sent = [...pending.sent ?? [], pending.body];
-    const ownSave = savedBody !== undefined && sent.includes(savedBody);
-    if (!ownSave) recoveredRevision = pending.revision;
-    const retry = ownSave || (sameDocument && pending.revision === (savedDocument?.revision ?? ''));
+    recoveredRevision = pending.revision;
+    const retry = [pending.revision, ...sent].includes(savedDocument?.revision ?? '');
     saveRequestError = {
       retry,
       message: retry ? 'Your previous save was interrupted. Retry to save your draft.'
@@ -48,18 +45,17 @@
     };
   });
 
-  const save: SubmitFunction = ({ formData, formElement, cancel }) => {
+  const save: SubmitFunction = ({ formData, cancel }) => {
     if (saving || !canEdit) return cancel();
     const body = String(formData.get('body') ?? '').replaceAll('\r\n', '\n');
     const submittedData = data;
-    const submittedRevision = revision;
     formData.set('confirmation', 'inline');
-    rememberPendingSave(data.draftScope, { id: savedDocument?.id ?? '', revision, body, sent });
-    sent = [...sent, body];
+    sent = [...new Set([...formData.getAll('sent'), formData.get('save')].map(String))];
+    rememberPendingSave(data.draftScope, { revision: String(formData.get('revision') ?? ''), body, sent });
+    saveId = crypto.randomUUID();
     saveRequestError = undefined;
     saving = true;
     return async ({ result, update }) => {
-      let saveAgain = false;
       try {
         if (result.type === 'error') {
           const requestId = result.error?.requestId;
@@ -73,22 +69,11 @@
           if (!retry) forgetPendingSave();
           return;
         }
-        const current = result.type === 'failure' ? result.data?.current as Document | undefined : undefined;
-        if (current && current.revision !== submittedRevision && sent.includes(current.body)) {
-          confirmed = { data: submittedData, document: current };
-          recoveredRevision = current.revision;
-          draft = { data: submittedData, body };
-          sent = [];
-          await tick();
-          saveAgain = true;
-          return;
-        }
         if (result.type === 'success' && result.data?.savedHead) {
           const { id, revision } = result.data.savedHead as Pick<Document, 'id' | 'revision'>;
           confirmed = { data: submittedData, document: { id, revision, body } };
           draft = undefined;
           recoveredRevision = undefined;
-          sent = [];
           forgetPendingSave();
         }
         const focused = document.activeElement;
@@ -97,7 +82,6 @@
           && document.activeElement === document.body) focused.focus({ preventScroll: true });
       } finally {
         saving = false;
-        if (saveAgain) formElement.requestSubmit();
       }
     };
   };
@@ -124,7 +108,20 @@
       <label for="document">Document Markdown</label>
       <textarea id="document" name="body" rows="16" spellcheck="true" readonly={!canEdit || saving}
         bind:value={() => draftBody, (body) => draft = { data, body }}></textarea>
-      <input type="hidden" name="revision" value={revision} />
+      <input type="hidden" name="save" value={saveId} />
+      {#each sent as id (id)}<input type="hidden" name="sent" value={id} />{/each}
+      {#key confirmed}
+        <!-- Going back restores typed text on a page that opened the latest save. A restored select keeps the page from
+          claiming that save: it returns to its old value, or to its first option when the page no longer has that value. -->
+        <select name="revision" hidden>
+          <option value=""></option>
+          <option value={revision} selected></option>
+        </select>
+        <select name="sent" hidden>
+          <option value={saveId} selected></option>
+          {#if savedDocument}<option value={savedDocument.revision}></option>{/if}
+        </select>
+      {/key}
       <p class="feedback" role="status">{saveStatus}</p>
       <p class="feedback" role="alert">{#if saveError}{savedDocument || revision ? 'Save failed.' : 'Create document failed.'} {saveError} {saveRequestError && !saveRequestError.requestId ? 'Editor request ID' : 'Request ID'} <code>{saveErrorId}</code>{/if}</p>
       <div class="actions">

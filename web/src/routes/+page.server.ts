@@ -118,9 +118,12 @@ export const actions: Actions = {
     const member = await documentMember(event);
     const form = await readEditorForm(event);
     const body = (form.get('body') ?? '').replaceAll('\r\n', '\n');
+    // Empty when a browser put typed text back on a page that had opened a newer revision.
     const revision = form.get('revision') ?? '';
+    const id = form.get('save') ?? '';
+    const sent = [...new Set([...form.getAll('sent'), id])].filter(Boolean);
     const draft = {
-      body, revision, requestId: event.locals.requestId, retrySave: false,
+      body, revision, sent, requestId: event.locals.requestId, retrySave: false,
       deniedSave: undefined as typeof event.locals.deniedSave
     };
     if (!member?.canEdit) {
@@ -133,7 +136,7 @@ export const actions: Actions = {
     if (new TextEncoder().encode(body).length > maxDocumentBytes) {
       return fail(413, { ...draft, message: 'The document is over 1 MB. Shorten it and try again.' });
     }
-    if (!validRevision(revision)) {
+    if (!validRevision(revision) || !sent.every(isUuid)) {
       return fail(400, { ...draft, message: 'Reopen the saved document before editing.' });
     }
     const inline = form.get('confirmation') === 'inline';
@@ -141,9 +144,8 @@ export const actions: Actions = {
       event.locals.retrySave = true;
       return fail(503, { ...draft, retrySave: true, message: 'Save could not be confirmed. Try again or reopen the saved document.' });
     };
-    const response = await submit(event, member.subject, draft, checkedAt);
-    const status = response?.status;
-    if (status === 409) {
+    let response = await submit(event, member.subject, { body, revision, id }, checkedAt);
+    if (response?.status === 409) {
       let current;
       try {
         current = await readDocument(event, member.subject);
@@ -155,8 +157,14 @@ export const actions: Actions = {
         if (inline) return { savedHead: { id: current.id, revision: current.revision } };
         redirect(303, '/');
       }
-      return fail(409, { ...draft, current: inline ? current : undefined, message: 'A newer revision exists. Copy your draft, then reopen the saved document and retry.' });
+      const head = current?.revision ?? '';
+      // The head is this page's own save, stored without a reply. The same text saved elsewhere has another ID.
+      if (sent.includes(head)) response = await submit(event, member.subject, { body, revision: head, id }, checkedAt);
+      else if (head !== revision) {
+        return fail(409, { ...draft, message: 'A newer revision exists. Copy your draft, then reopen the saved document and retry.' });
+      }
     }
+    const status = response?.status;
     if (status === 422) {
       return fail(422, { ...draft, message: 'The document has too many nested blocks. Simplify the document and try again.' });
     }
