@@ -136,18 +136,26 @@ export const actions: Actions = {
     if (!validRevision(revision)) {
       return fail(400, { ...draft, message: 'Reopen the saved document before editing.' });
     }
+    const inline = form.get('confirmation') === 'inline';
+    const unconfirmed = () => {
+      event.locals.retrySave = true;
+      return fail(503, { ...draft, retrySave: true, message: 'Save could not be confirmed. Try again or reopen the saved document.' });
+    };
     const response = await submit(event, member.subject, draft, checkedAt);
     const status = response?.status;
     if (status === 409) {
-      if (form.get('replay') === 'yes') {
-        // A dropped reply can leave the exact submitted text at the head.
-        const current = await readDocument(event, member.subject).catch(() => null);
-        if (current?.body === body) {
-          if (form.get('confirmation') === 'inline') return { savedHead: { id: current.id, revision: current.revision } };
-          redirect(303, '/');
-        }
+      let current;
+      try {
+        current = await readDocument(event, member.subject);
+      } catch (problem) {
+        if (!isHttpError(problem) || problem.status >= 500) return unconfirmed();
       }
-      return fail(409, { ...draft, message: 'A newer revision exists. Copy your draft, then reopen the saved document and retry.' });
+      // A dropped reply can leave the exact submitted text at the head, and browsers repeat some requests on their own.
+      if (current?.body === body) {
+        if (inline) return { savedHead: { id: current.id, revision: current.revision } };
+        redirect(303, '/');
+      }
+      return fail(409, { ...draft, current: inline ? current : undefined, message: 'A newer revision exists. Copy your draft, then reopen the saved document and retry.' });
     }
     if (status === 422) {
       return fail(422, { ...draft, message: 'The document has too many nested blocks. Simplify the document and try again.' });
@@ -155,18 +163,15 @@ export const actions: Actions = {
     if (status === 400 || status === 413) {
       return fail(status, { ...draft, message: 'Reopen the saved document and submit UTF-8 text up to 1 MB.' });
     }
-    if (!response || status !== 200) {
-      event.locals.retrySave = true;
-      return fail(503, { ...draft, retrySave: true, message: 'Save could not be confirmed. Try again or reopen the saved document.' });
-    }
-    if (form.get('confirmation') === 'inline') {
+    if (!response || status !== 200) return unconfirmed();
+    if (inline) {
       try {
         const { id, revision } = await response.json() as { id?: unknown; revision?: unknown };
         if (isUuid(id) && isUuid(revision)) return { savedHead: { id, revision } };
       } catch {
         // The write may have succeeded even if its acknowledgement could not be read.
       }
-      return fail(503, { ...draft, retrySave: true, message: 'Save could not be confirmed. Try again or reopen the saved document.' });
+      return unconfirmed();
     }
     redirect(303, '/');
   }

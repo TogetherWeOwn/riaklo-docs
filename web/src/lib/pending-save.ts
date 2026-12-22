@@ -5,6 +5,7 @@ interface PendingSave {
   id: string;
   revision: string;
   body: string;
+  sent?: string[];
 }
 
 export function forgetPendingSave() {
@@ -30,7 +31,8 @@ export function readPendingSave(scope: string | undefined): PendingSave | undefi
     const value = JSON.parse(sessionStorage.getItem(key) ?? 'null');
     if (!value) return;
     if (scope && value.scope === scope && value.expires > Date.now()
-      && typeof value.id === 'string' && typeof value.revision === 'string' && typeof value.body === 'string') {
+      && typeof value.id === 'string' && typeof value.revision === 'string' && typeof value.body === 'string'
+      && (value.sent === undefined || Array.isArray(value.sent))) {
       return value;
     }
   } catch {

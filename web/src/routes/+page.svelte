@@ -1,6 +1,6 @@
 <script lang="ts">
   import { enhance, type SubmitFunction } from '$app/forms';
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { forgetPendingSave, readPendingSave, rememberPendingSave } from '#lib/pending-save.ts';
   import type { Document } from '#lib/server/document.ts';
   import type { PageProps } from './$types';
@@ -16,6 +16,8 @@
   let recoveredRevision = $state<string>();
   let saving = $state(false);
   let saveRequestError = $state<{ message: string; requestId?: string; retry: boolean }>();
+  // Every text sent since the last confirmed save. A lost reply can leave any of them as the saved document.
+  let sent: string[] = [];
   const draftBody = $derived(draft?.data === data ? draft.body : form?.body ?? savedDocument?.body ?? '');
   const edited = $derived(draftBody !== (savedDocument?.body ?? ''));
   const revision = $derived(recoveredRevision ?? form?.revision ?? savedDocument?.revision ?? '');
@@ -25,16 +27,20 @@
   const saveStatus = $derived(saving ? 'Saving…' : saveError ? '' : edited ? 'Unsaved changes' : savedDocument ? 'Saved' : '');
 
   onMount(() => {
+    if (form?.retrySave) sent = [form.body];
     const pending = readPendingSave(canEdit ? data.draftScope : undefined);
     if (!pending) return;
     const sameDocument = pending.id === (savedDocument?.id ?? '');
-    if ((sameDocument || !pending.id) && savedDocument?.body === pending.body) {
+    const savedBody = sameDocument || !pending.id ? savedDocument?.body : undefined;
+    if (savedBody === pending.body) {
       forgetPendingSave();
       return;
     }
     draft = { data, body: pending.body };
-    recoveredRevision = pending.revision;
-    const retry = sameDocument && pending.revision === (savedDocument?.revision ?? '');
+    sent = [...pending.sent ?? [], pending.body];
+    const ownSave = savedBody !== undefined && sent.includes(savedBody);
+    if (!ownSave) recoveredRevision = pending.revision;
+    const retry = ownSave || (sameDocument && pending.revision === (savedDocument?.revision ?? ''));
     saveRequestError = {
       retry,
       message: retry ? 'Your previous save was interrupted. Retry to save your draft.'
@@ -42,16 +48,18 @@
     };
   });
 
-  const save: SubmitFunction = ({ formData, cancel }) => {
+  const save: SubmitFunction = ({ formData, formElement, cancel }) => {
     if (saving || !canEdit) return cancel();
     const body = String(formData.get('body') ?? '').replaceAll('\r\n', '\n');
     const submittedData = data;
+    const submittedRevision = revision;
     formData.set('confirmation', 'inline');
-    if (retrySave) formData.set('replay', 'yes');
-    rememberPendingSave(data.draftScope, { id: savedDocument?.id ?? '', revision, body });
+    rememberPendingSave(data.draftScope, { id: savedDocument?.id ?? '', revision, body, sent });
+    sent = [...sent, body];
     saveRequestError = undefined;
     saving = true;
     return async ({ result, update }) => {
+      let saveAgain = false;
       try {
         if (result.type === 'error') {
           const requestId = result.error?.requestId;
@@ -65,11 +73,22 @@
           if (!retry) forgetPendingSave();
           return;
         }
+        const current = result.type === 'failure' ? result.data?.current as Document | undefined : undefined;
+        if (current && current.revision !== submittedRevision && sent.includes(current.body)) {
+          confirmed = { data: submittedData, document: current };
+          recoveredRevision = current.revision;
+          draft = { data: submittedData, body };
+          sent = [];
+          await tick();
+          saveAgain = true;
+          return;
+        }
         if (result.type === 'success' && result.data?.savedHead) {
           const { id, revision } = result.data.savedHead as Pick<Document, 'id' | 'revision'>;
           confirmed = { data: submittedData, document: { id, revision, body } };
           draft = undefined;
           recoveredRevision = undefined;
+          sent = [];
           forgetPendingSave();
         }
         const focused = document.activeElement;
@@ -78,6 +97,7 @@
           && document.activeElement === document.body) focused.focus({ preventScroll: true });
       } finally {
         saving = false;
+        if (saveAgain) formElement.requestSubmit();
       }
     };
   };
