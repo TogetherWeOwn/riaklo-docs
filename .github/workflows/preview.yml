@@ -152,8 +152,17 @@ jobs:
             echo "PR #$PR_NUMBER is no longer open, labeled preview and at $HEAD_SHA; not deploying."
             echo "current=false" >> "$GITHUB_OUTPUT"
             gone=$(jq '.state != "OPEN" or all(.labels[]; .name != "preview")' <<< "$pr")
-            echo "gone=$gone" >> "$GITHUB_OUTPUT"
+            clear_label=$(jq '.state != "OPEN" and any(.labels[]; .name == "preview")' <<< "$pr")
+            printf 'gone=%s\nclear_label=%s\n' "$gone" "$clear_label" >> "$GITHUB_OUTPUT"
           fi
+
+      # Before the delete, so a deleted site never leaves its label for a reopened PR to
+      # deploy from, and a label added while the delete runs is kept as a new request.
+      - name: Clear the label of a closed PR
+        if: steps.current.outputs.clear_label == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label preview
 
       - name: Checkout main
         if: steps.current.outputs.current == 'true' || steps.current.outputs.gone == 'true'
@@ -189,7 +198,7 @@ jobs:
 
       # As in preview-cleanup.yml: the label is what makes a later teardown retry.
       - name: Restore the teardown marker after a failed delete
-        if: failure() && steps.current.outputs.gone == 'true'
+        if: (failure() || cancelled()) && steps.current.outputs.gone == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --add-label preview

@@ -10,7 +10,7 @@ Riaklo Docs is the documents app of the Riaklo suite (docs.riaklo.com). `web/` i
 - **Dormant switch:** the deploy refuses until the `production` environment sets `DOCS_PRODUCTION_ENABLED=true`, so a merge deploys nothing while it is off. [`.github/scripts/deploy_docs.py:319`] `raise RuntimeError("The production release switch is off")`
 - **Live marker:** a successful deploy posts the `deploy / production` commit status, and release tags only label commits that carry it. [`.github/scripts/check-nightly-release.cjs:6`] `const DEPLOY_STATUS = "deploy / production";`
 - **Migrations:** D1 migrations apply in the deploy, so `Check` fails a PR whose migration is not expand/contract safe. [`.github/workflows/ci.yml:60`] `run: node .github/scripts/check-migrations.cjs`
-- **Previews:** the `preview` label deploys a PR's CI-built bundle to the workers.dev test site `ts-riaklo-docspr<N>`; closing the PR or removing the label deletes it, and a day without a push expires it. [`.github/workflows/preview.yml:211`] `--site-key "docspr$PR_NUMBER" --keep-site`
+- **Previews:** the `preview` label deploys a PR's CI-built bundle to the workers.dev test site `ts-riaklo-docspr<N>`; closing the PR or removing the label deletes it, and a day without a push expires it. [`.github/workflows/preview.yml:220`] `--site-key "docspr$PR_NUMBER" --keep-site`
 
 ## What makes Riaklo Docs special?
 
