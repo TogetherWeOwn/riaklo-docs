@@ -6,7 +6,7 @@
   import type { PageProps } from './$types';
 
   let { data, form }: PageProps = $props();
-  let confirmed = $state.raw<{ data: PageProps['data']; document: Document }>();
+  let confirmed = $state.raw<{ data: PageProps['data']; document: Document | null }>();
   const deniedSave = $derived(form?.deniedSave);
   const signedIn = $derived(deniedSave?.signedIn ?? data.signedIn);
   const canEdit = $derived(!deniedSave && data.canEdit);
@@ -15,7 +15,7 @@
   let draft = $state.raw<{ data: PageProps['data']; body: string }>();
   let recoveredRevision = $state<string>();
   let saving = $state(false);
-  let saveRequestError = $state<{ message: string; requestId?: string; retry: boolean }>();
+  let saveRequestError = $state<{ message: string; requestId?: string; retry: boolean; unavailable?: boolean }>();
   let saveId = $state<string>(crypto.randomUUID());
   // The saves sent since the last confirmed one. A lost reply can leave any of them as the saved document.
   let sent = $derived(form?.sent ?? []);
@@ -24,6 +24,7 @@
   const revision = $derived(recoveredRevision ?? form?.revision ?? savedDocument?.revision ?? '');
   const saveError = $derived(saveRequestError?.message ?? form?.message);
   const retrySave = $derived(saveRequestError?.retry ?? form?.retrySave);
+  const unavailable = $derived(saveRequestError ? saveRequestError.unavailable : form?.unavailable);
   const saveErrorId = $derived(saveRequestError ? saveRequestError.requestId ?? data.requestId : form?.requestId);
   const saveStatus = $derived(saving ? 'Saving…' : saveError ? '' : edited ? 'Unsaved changes' : savedDocument ? 'Saved' : '');
 
@@ -51,6 +52,15 @@
     }
     // Nothing was sent, so this is only typed text and the page holds it again.
     if (!sent.length) return forgetPendingSave();
+    if (!savedDocument && pending.revision) {
+      recoveredRevision = '';
+      saveRequestError = {
+        retry: false,
+        unavailable: true,
+        message: 'This document is no longer available. Copy your draft, or create a new document from it.'
+      };
+      return;
+    }
     const retry = [pending.revision, ...sent].includes(savedDocument?.revision ?? '');
     saveRequestError = {
       retry,
@@ -89,6 +99,10 @@
           draft = undefined;
           recoveredRevision = undefined;
           forgetPendingSave();
+        }
+        if (result.type === 'failure' && result.data?.unavailable) {
+          confirmed = { data: submittedData, document: null };
+          recoveredRevision = undefined;
         }
         const focused = document.activeElement;
         await update({ refreshAll: false, reset: false, navigate: false });
@@ -137,12 +151,12 @@
         </select>
       {/key}
       <p class="feedback" role="status">{saveStatus}</p>
-      <p class="feedback" role="alert">{#if saveError}{savedDocument || revision ? 'Save failed.' : 'Create document failed.'} {saveError} {saveRequestError && !saveRequestError.requestId ? 'Editor request ID' : 'Request ID'} <code>{saveErrorId}</code>{/if}</p>
+      <p class="feedback" role="alert">{#if saveError}{savedDocument || revision || unavailable ? 'Save failed.' : 'Create document failed.'} {saveError} {saveRequestError && !saveRequestError.requestId ? 'Editor request ID' : 'Request ID'} <code>{saveErrorId}</code>{/if}</p>
       <div class="actions">
         {#if canEdit}<button type="submit" aria-disabled={saving}>{retrySave ? (savedDocument || revision ? 'Retry save' : 'Retry creating document') : savedDocument ? 'Save changes' : 'Create document'}</button>{/if}
         {#if saveError && canEdit}<a href="/" data-sveltekit-reload onclick={forgetPendingSave}>Reopen saved document</a>{/if}
       </div>
-      {#if canExport && (savedDocument || form?.message)}
+      {#if canExport && (savedDocument || (form?.message && !unavailable))}
         <nav class="actions" aria-label="Export saved document">
           <a href={`/export?format=txt${exportLink}`} download="document.txt">Export text</a>
           <a href={`/export?format=md${exportLink}`} download="document.md">Export Markdown</a>

@@ -35,7 +35,7 @@ export const load: PageServerLoad = async (event) => {
   }
   const frozen = !!member && readOnly(event);
   const canEdit = !!member?.canEdit && !frozen;
-  const document = member && !event.locals.retrySave ? await readDocument(event, member.subject) : null;
+  const document = member && !event.locals.skipDocument ? await readDocument(event, member.subject) : null;
   return {
     requestId,
     readOnlyMessage: frozen ? readOnlyMessage : undefined,
@@ -63,7 +63,7 @@ function validRevision(revision: string) {
 async function submit(event: RequestEvent, subject: string, draft: DocumentWrite, checkedAt: number) {
   try {
     const response = await documentRequest(event, subject, { save: draft, checkedAt });
-    if (response.status === 404) failRequest(event, 404, 'Document unavailable.');
+    if (response.status === 404 && !event.url.searchParams.has('document')) failRequest(event, 404, 'Document unavailable.');
     return response;
   } catch (problem) {
     if (isHttpError(problem)) throw problem;
@@ -105,6 +105,7 @@ export const actions: Actions = {
     const file = await readImportForm(event);
     if (!validRevision(file.revision)) failRequest(event, 400, 'Reopen the saved document before importing.');
     const status = (await submit(event, member.subject, file, checkedAt))?.status;
+    if (status === 404) failRequest(event, 403, 'You do not have access to this document.');
     if (status === 409) failRequest(event, 409, 'A newer revision exists. Reopen the saved document before importing.');
     if (status === 400) failRequest(event, 400, 'The file could not be read as Markdown or HTML.');
     if (status === 413) failRequest(event, 413, 'The imported document exceeds the 1 MB limit.');
@@ -123,7 +124,7 @@ export const actions: Actions = {
     const id = form.get('save') ?? '';
     const sent = [...new Set([...form.getAll('sent'), id])].filter(Boolean);
     const draft = {
-      body, revision, sent, requestId: event.locals.requestId, retrySave: false,
+      body, revision, sent, requestId: event.locals.requestId, retrySave: false, unavailable: false,
       deniedSave: undefined as typeof event.locals.deniedSave
     };
     if (!member?.canEdit) {
@@ -141,8 +142,16 @@ export const actions: Actions = {
     }
     const inline = form.get('confirmation') === 'inline';
     const unconfirmed = () => {
-      event.locals.retrySave = true;
+      event.locals.skipDocument = true;
       return fail(503, { ...draft, retrySave: true, message: 'Save could not be confirmed. Try again or reopen the saved document.' });
+    };
+    // A deleted document and another member's document get this same answer. The draft can only become a new document.
+    const unavailable = () => {
+      event.locals.skipDocument = true;
+      return fail(403, {
+        ...draft, revision: '', unavailable: true,
+        message: 'This document is no longer available. Copy your draft, or create a new document from it.'
+      });
     };
     let response = await submit(event, member.subject, { body, revision, id }, checkedAt);
     if (response?.status === 409) {
@@ -158,6 +167,7 @@ export const actions: Actions = {
         redirect(303, '/');
       }
       const head = current?.revision ?? '';
+      if (!head && revision) return unavailable();
       // The head is this page's own save, stored without a reply. The same text saved elsewhere has another ID.
       if (sent.includes(head)) response = await submit(event, member.subject, { body, revision: head, id }, checkedAt);
       else if (head !== revision) {
@@ -165,6 +175,7 @@ export const actions: Actions = {
       }
     }
     const status = response?.status;
+    if (status === 404) return unavailable();
     if (status === 422) {
       return fail(422, { ...draft, message: 'The document has too many nested blocks. Simplify the document and try again.' });
     }
