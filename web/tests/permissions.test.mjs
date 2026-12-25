@@ -160,6 +160,11 @@ test('document permission matrix on built Workers with D1 and fake body storage'
           const url = new URL(request.url);
           assert.equal(url.origin, storageOrigin);
           storageRequests += 1;
+          // Workers adds cache-control to no-store requests, and Kofra refuses a header the client did not sign.
+          const signed = request.headers.get('authorization')?.match(/SignedHeaders=([^,]+)/)?.[1].split(';') ?? [];
+          if (request.headers.has('cache-control') && !signed.includes('cache-control')) {
+            return new Response(null, { status: 403 });
+          }
           if (request.method === 'PUT') {
             await beforePut?.();
             documents.set(url.pathname, await request.text());
