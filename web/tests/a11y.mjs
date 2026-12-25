@@ -48,6 +48,10 @@ await runEditorAudit(async ({ page, context, open, audit, holdNextSave }) => {
   assert.equal(await editor.inputValue(), draft);
   const retry = page.getByRole('button', { name: 'Retry creating document', exact: true });
   await assertFocused(retry);
+  await page.reload();
+  await page.getByRole('alert').filter({ hasText: 'Your previous save was interrupted.' }).waitFor();
+  assert.equal(await editor.inputValue(), draft);
+  await tabTo(page, retry);
   const allowSave = holdNextSave();
   try {
     await page.keyboard.press('Enter');
@@ -75,10 +79,144 @@ await runEditorAudit(async ({ page, context, open, audit, holdNextSave }) => {
   await audit('Saved document at desktop width');
   await page.setViewportSize({ width: 320, height: 800 });
 
+  const saveRequest = url => url.search.startsWith('?/save');
+  const deliver = async route => {
+    const request = route.request();
+    const ok = await page.evaluate(async ([url, body]) =>
+      (await fetch(url, { method: 'POST', body: new URLSearchParams(body) })).ok, [request.url(), request.postData()]);
+    assert.equal(ok, true);
+  };
+  // A browser repeats a request once when a reused connection drops before the reply.
+  await page.route(saveRequest, async route => {
+    await deliver(route);
+    await route.continue();
+  }, { times: 1 });
+  await editor.fill(draft + '\n\nSent twice');
+  await save.click();
+  await status.filter({ hasText: /^Saved$/ }).waitFor();
+  const loseReply = () => page.route(saveRequest, async route => {
+    await deliver(route);
+    await route.abort('failed');
+  }, { times: 1 });
+  const saved = status.filter({ hasText: /^Saved$/ });
+  const retrySave = page.getByRole('button', { name: 'Retry save', exact: true });
+  const conflictOn = target => target.getByRole('alert').filter({ hasText: 'A newer revision exists' });
+  const stored = draft + '\n\nStored without a reply';
+  const longer = stored + '\n\nWritten before the retry';
+  await loseReply();
+  await editor.fill(stored);
+  await save.click();
+  await failure.waitFor();
+  await editor.fill(longer);
+  await retrySave.click();
+  await saved.waitFor();
+
   const other = await context.newPage();
+  const native = await context.browser().newContext({
+    javaScriptEnabled: false, ignoreHTTPSErrors: true, storageState: await context.storageState()
+  });
+  const device = await native.newPage();
+  const deviceEditor = device.getByRole('textbox', { name: 'Document Markdown' });
+  const submitNative = async target => {
+    await Promise.all([target.waitForEvent('load'), target.getByRole('button', { name: 'Save changes', exact: true }).click()]);
+  };
+  const saveOnDevice = async (...texts) => {
+    await device.goto(new URL('/', page.url()).href);
+    for (const text of texts) {
+      await deviceEditor.fill(text);
+      await submitNative(device);
+      await device.getByRole('status').filter({ hasText: /^Saved$/ }).waitFor();
+    }
+  };
+  const scriptsReady = target => target.waitForLoadState('networkidle');
   try {
+    await device.goto(page.url());
+    assert.equal(await deviceEditor.inputValue(), longer);
+
+    // Another device replaces the stored save, then puts the same text back as its own save.
+    await loseReply();
+    await editor.fill(stored);
+    await save.click();
+    await failure.waitFor();
+    await saveOnDevice('Another device', stored);
+    await editor.fill(longer);
+    await retrySave.click();
+    await conflictOn(page).waitFor();
+    await page.reload();
+    await conflictOn(page).waitFor();
+    assert.equal(await editor.inputValue(), longer);
+    await page.getByRole('link', { name: 'Reopen saved document' }).click();
+    await saved.waitFor();
+    await scriptsReady(page);
+    assert.equal(await editor.inputValue(), stored);
+
+    // The tab can store one copy of a large draft, however many saves fail. A copy it cannot store leaves the last one.
+    const large = attempt => `Attempt ${attempt}\n` + ('x'.repeat(89) + '\n').repeat(10_000);
+    const attempts = [1, 2, 3, 4, 5, 6].map(large);
+    for (const text of [...attempts, '\u0001'.repeat(990_000)]) {
+      await page.route(saveRequest, route => route.abort('failed'), { times: 1 });
+      await editor.evaluate((element, value) => {
+        element.value = value;
+        element.dispatchEvent(new Event('input', { bubbles: true }));
+      }, text);
+      await Promise.all([page.waitForEvent('requestfailed'), page.getByRole('button', { name: /^(Save changes|Retry save)$/ }).click()]);
+      await failure.waitFor();
+    }
+    await page.reload();
+    await page.getByRole('alert').filter({ hasText: 'Your previous save was interrupted.' }).waitFor();
+    assert.ok(await editor.inputValue() === attempts.at(-1), 'The last draft the tab could store returns');
+    await retrySave.click();
+    await saved.waitFor();
+
+    // Going back restores typed text, which belongs to the revision it was typed on or to the save it was sent as.
+    await loseReply();
+    await editor.fill(stored);
+    await save.click();
+    await failure.waitFor();
+    await open('/support/export');
+    await page.goBack();
+    await saved.waitFor();
+    await scriptsReady(page);
+    await editor.fill(longer);
+    await save.click();
+    await saved.waitFor();
+    await editor.fill('Typed before leaving');
+    await open('/support/export');
+    await saveOnDevice('Another device');
+    await page.goBack();
+    await status.filter({ hasText: /^Unsaved changes$/ }).waitFor();
+    await save.click();
+    await conflictOn(page).waitFor();
+    assert.equal(await editor.inputValue(), 'Typed before leaving');
+    await page.getByRole('link', { name: 'Reopen saved document' }).click();
+    await saved.waitFor();
+
+    // Without scripts, an error page replaces the lost reply and the member goes back.
+    const form = await native.newPage();
+    for (const texts of [[], ['Another device'], ['Another device', stored]]) {
+      await form.goto(page.url());
+      const nativeEditor = form.getByRole('textbox', { name: 'Document Markdown' });
+      await nativeEditor.fill(stored);
+      await form.route(saveRequest, async route => {
+        await deliver(route);
+        await route.fulfill({ status: 502, body: 'Bad gateway' });
+      }, { times: 1 });
+      await submitNative(form);
+      if (texts.length) await saveOnDevice(...texts);
+      await form.goBack();
+      assert.equal(await nativeEditor.inputValue(), stored);
+      await nativeEditor.fill(longer);
+      await submitNative(form);
+      if (texts.length) await conflictOn(form).waitFor();
+      assert.equal(await nativeEditor.inputValue(), longer);
+      await device.goto(page.url());
+      assert.equal(await deviceEditor.inputValue(), texts.at(-1) ?? longer);
+      await saveOnDevice('Before the next round');
+    }
+
+    await open();
     await other.goto(page.url());
-    await other.getByRole('status').filter({ hasText: /^Saved$/ }).waitFor();
+    await Promise.all([scriptsReady(page), scriptsReady(other)]);
     await editor.fill(draft + '\n\nConfirmed edit');
     await save.click();
     await status.filter({ hasText: /^Saved$/ }).waitFor();
@@ -90,6 +228,7 @@ await runEditorAudit(async ({ page, context, open, audit, holdNextSave }) => {
     assert.equal(await other.getByRole('textbox', { name: 'Document Markdown' }).inputValue(), 'Preserve this stale draft');
   } finally {
     await other.close();
+    await native.close();
   }
   await open();
   assert.equal(await editor.inputValue(), draft + '\n\nConfirmed edit');

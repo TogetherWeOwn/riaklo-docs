@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { EncryptJWT } from 'jose';
 import { convertV4MiniflareOptions, Miniflare, Response } from 'miniflare';
+import { unstable_splitSqlQuery } from 'wrangler';
 
 const origin = 'https://ts-riaklo-docsperm-web.example.workers.dev';
 const readOnlyOrigin = 'https://ts-riaklo-docsreadonly-web.example.workers.dev';
@@ -249,23 +250,20 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     await checkSignInEdge(mf, origin, issuer);
 
     const db = await mf.getD1Database('DOCUMENTS_DB', 'api');
-    const migration = async name => {
-      const sql = await readFile(new URL(`../../workers/api/migrations/${name}`, import.meta.url), 'utf8');
-      const statements = sql.replace(/^--.*$/gm, '').split(/;(?=\s*(?:CREATE|INSERT|UPDATE|DROP|ALTER|$))/i);
-      await db.batch(statements.filter(part => part.trim()).map(part => db.prepare(part)));
+    const migrations = resolve('../workers/api/migrations');
+    const [first, ...rest] = (await readdir(migrations)).filter(name => name.endsWith('.sql')).sort();
+    const migrate = async name => {
+      const statements = unstable_splitSqlQuery(await readFile(resolve(migrations, name), 'utf8'));
+      await db.batch(statements.map(statement => db.prepare(statement)));
     };
     await call('/health', null, 503);
-    await migration('0001_documents.sql');
+    await migrate(first);
     // Simulate a saved document from before document IDs were introduced.
     const id = randomUUID();
     const ownerKey = createHash('sha256').update(issuer).update('\0').update('owner').digest('hex');
     await db.prepare('INSERT INTO documents (owner, revision) VALUES (?, ?)').bind(ownerKey, id).run();
     documents.set(`/fixture/lanes/docsperm/docs/${ownerKey}/${id}`, 'Confidential fixture v1');
-    await migration('0002_document_ids.sql');
-    await migration('0003_data_lifecycle.sql');
-    await migration('0004_revision_compaction.sql');
-    await migration('0005_admissions.sql');
-    await migration('0006_revision_bodies.sql');
+    for (const name of rest) await migrate(name);
     const apiWorker = await mf.getWorker('api');
     const admission = async (subject, method = 'GET') => {
       const response = await apiWorker.fetch('https://documents.internal/admission', {
@@ -317,6 +315,13 @@ test('document permission matrix on built Workers with D1 and fake body storage'
       assert.equal(result.response.headers.get('content-disposition'), `attachment; filename="document.${format}"`);
     }
     await call(save, owner, 409, { ...draft, body: 'stale' });
+    await call(save, owner, 303, draft);
+    const headRevision = await db.prepare('SELECT revision FROM documents WHERE owner = ?').bind(ownerKey).first('revision');
+    const headObject = `/fixture/lanes/docsperm/docs/${ownerKey}/${headRevision}`;
+    documents.delete(headObject);
+    const unread = await call(save, owner, 503, { ...draft, body: 'Retry while the saved text cannot be read' });
+    assert.match(unread.text, /Retry save/);
+    documents.set(headObject, draft.body);
     await call('/?/save', other, 303, { body: 'Other owned document' });
 
     const beforeDenials = storageRequests;
@@ -516,12 +521,13 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     await staleSave.body?.cancel();
     assert.equal(storageRequests, beforeStaleSave, 'A stale reservation never reaches object storage');
     assert.deepEqual(await savedHead(), versionsHead);
-    const saveVia = (worker, ifMatch, text) => worker.fetch('https://documents.internal/document', {
+    const saveVia = (worker, ifMatch, text, save = '') => worker.fetch('https://documents.internal/document', {
       method: 'PUT',
       headers: {
         'x-document-subject': 'owner',
         'x-write-checked-at': String(Math.floor(Date.now() / 1000)),
-        'if-match': ifMatch
+        'if-match': ifMatch,
+        'x-save-id': save
       },
       body: text
     });
@@ -622,6 +628,55 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     await call(`/?/delete&document=${restored.id}`, member, 303, { revision: restored.revision, confirm: 'yes' });
     await verifyEmpty();
 
+
+    // A page names each save, so it knows its own save by ID and not by text.
+    const ids = Array.from({ length: 6 }, () => randomUUID());
+    const submit = (status, body, revision, save, ...sent) => call('/?/save', member, status,
+      [['body', body], ['revision', revision], ['save', save], ...sent.map(name => ['sent', name])]);
+    const savedText = async () => documents.get(prefix + (await savedHead()).revision);
+    await submit(303, 'One', '', ids[0]);
+    await submit(303, 'Two', ids[0], ids[1]);
+    await submit(303, 'Two', ids[0], ids[1]);
+    assert.equal((await savedHead()).revision, ids[1]);
+    assert.equal(countObjects(), 2, 'A repeated form stores nothing');
+    await submit(303, 'Two, three', ids[0], ids[2], ids[1]);
+    assert.equal(await savedText(), 'Two, three', 'A save whose reply was lost can be continued');
+    await submit(303, 'Two, three, four', ids[0], ids[2], ids[1]);
+    assert.equal(await savedText(), 'Two, three, four', 'The same page can be sent again with more text');
+    assert.equal(documents.get(prefix + ids[2]), 'Two, three', 'A stored revision is never rewritten');
+    await submit(303, 'Another device', (await savedHead()).revision, ids[3]);
+    await submit(303, 'Two, three', ids[3], ids[4]);
+    const restoredElsewhere = await submit(409, 'Two, three, five', ids[0], ids[5], ids[1], ids[2]);
+    assert.match(restoredElsewhere.text, /A newer revision exists/);
+    assert.equal((await savedHead()).revision, ids[4], 'The same text saved by another device is not overwritten');
+    await db.prepare("CREATE TRIGGER fixture_abort BEFORE UPDATE ON documents BEGIN SELECT RAISE(ABORT, 'fixture interruption'); END").run();
+    const unconfirmed = await submit(503, 'Six', ids[4], ids[5]);
+    await db.prepare('DROP TRIGGER fixture_abort').run();
+    assert.ok(unconfirmed.text.includes(`name="sent" value="${ids[5]}"`), 'The retry page lists the save it could not confirm');
+    assert.match((await submit(503, 'Six', ids[4], ids[5])).text, /Retry save/, 'A used ID can be retried and is not a conflict');
+    const superseded = randomUUID();
+    let latest = 'Two, three';
+    for (const [text, save, expected] of [
+      ['Seven', superseded, 200], ['Eight', randomUUID(), 200], ['Nine', randomUUID(), 200],
+      ['Ten', superseded, 409], ['Seven', superseded, 409], ['Eight', superseded, 409], ['Nine', superseded, 200],
+      ['Ten', ids[5], 409], ['Seven', ids[5], 409],
+      ['Eight', randomUUID(), 200], ['Ten', randomUUID(), 200]
+    ]) {
+      const before = await savedHead();
+      const response = await saveVia(bytesApi, before.revision, text, save);
+      assert.equal(response.status, expected, `${text}: a save ID that already has a version stores nothing`);
+      await response.body?.cancel();
+      if (expected === 200) latest = text;
+      else assert.deepEqual(await savedHead(), before, 'A refused save leaves the saved document alone');
+      assert.equal((await call('/export?format=md', member, 200)).text, latest);
+    }
+    const named = await savedHead();
+    assert.ok((await call('/', member, 200)).text.includes('Ten</textarea>'));
+    await call(`/versions?/restore&document=${named.id}`, member, 303, restoreForm(superseded, named.revision));
+    assert.equal((await call('/export?format=md', member, 200)).text, 'Seven', 'A stored version keeps its own text');
+    named.revision = (await savedHead()).revision;
+    await call(`/?/delete&document=${named.id}`, member, 303, { revision: named.revision, confirm: 'yes' });
+    await verifyEmpty();
 
     await call('/?/save', member, 303, { body: 'Delete with in-flight save', revision: '' });
     const active = await db.prepare('SELECT id, revision FROM documents WHERE owner = ?').bind(ownerKey).first();

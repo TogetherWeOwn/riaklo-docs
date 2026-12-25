@@ -9,3 +9,6 @@ ammonia = "4.2"
 htmd = "0.7"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 url = "2"
+
+[lints]
+workspace = true

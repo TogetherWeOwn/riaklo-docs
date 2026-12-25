@@ -2,9 +2,9 @@ const key = 'editor-pending-save';
 const lifetime = 15 * 60 * 1000;
 
 interface PendingSave {
-  id: string;
   revision: string;
   body: string;
+  sent?: string[];
 }
 
 export function forgetPendingSave() {
@@ -17,11 +17,10 @@ export function forgetPendingSave() {
 
 export function rememberPendingSave(scope: string | undefined, draft: PendingSave) {
   if (!scope) return;
-  forgetPendingSave();
   try {
     sessionStorage.setItem(key, JSON.stringify({ ...draft, scope, expires: Date.now() + lifetime }));
   } catch {
-    // A denied or full store does not block the save.
+    // A denied or full store does not block the save, and keeps the copy it already has.
   }
 }
 
@@ -30,7 +29,8 @@ export function readPendingSave(scope: string | undefined): PendingSave | undefi
     const value = JSON.parse(sessionStorage.getItem(key) ?? 'null');
     if (!value) return;
     if (scope && value.scope === scope && value.expires > Date.now()
-      && typeof value.id === 'string' && typeof value.revision === 'string' && typeof value.body === 'string') {
+      && typeof value.revision === 'string' && typeof value.body === 'string'
+      && (value.sent === undefined || Array.isArray(value.sent))) {
       return value;
     }
   } catch {
