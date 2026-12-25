@@ -685,20 +685,6 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     await call(`/?/delete&document=${named.id}`, member, 303, { revision: named.revision, confirm: 'yes' });
     await verifyEmpty();
 
-    // The form that a page without scripts gets back after the deletion can create a new document.
-    const afterDeletion = await call(`/?/save&document=${named.id}`, member, 403, { body: 'Typed after the deletion', revision: named.revision });
-    assert.match(afterDeletion.text, /action="\/\?\/save"[^]*Typed after the deletion<\/textarea>[^]*<option value="" selected[^]*Create document/);
-    assert.match((await call('/?/save', member, 403, { body: 'Older page', revision: named.revision })).text, /This document is no longer available/);
-    await verifyEmpty();
-    await call('/?/save', member, 303, { body: 'Typed after the deletion', revision: '' });
-    const again = await savedHead();
-    const replaced = await call(`/?/save&document=${named.id}`, member, 403, { body: 'Typed for the deleted one', revision: named.revision });
-    assert.match(replaced.text, /This document is no longer available/);
-    await call('/?/save', member, 409, { body: 'Typed for the deleted one', revision: '' });
-    assert.equal((await call('/export?format=md', member, 200)).text, 'Typed after the deletion', 'A newer document is not overwritten');
-    await call(`/?/delete&document=${again.id}`, member, 303, { revision: again.revision, confirm: 'yes' });
-    await verifyEmpty();
-
     await call('/?/save', member, 303, { body: 'Delete with in-flight save', revision: '' });
     const active = await db.prepare('SELECT id, revision FROM documents WHERE owner = ?').bind(ownerKey).first();
     const started = Promise.withResolvers();
@@ -719,6 +705,20 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     }
     assert.match((await saving).text, /In-flight save<\/textarea>/, 'A save overtaken by the deletion keeps its draft');
     await tick();
+    await verifyEmpty();
+
+    // The form that a page without scripts gets back after the deletion can create a new document.
+    const afterDeletion = await call(`/?/save&document=${named.id}`, member, 403, { body: 'Typed after the deletion', revision: named.revision });
+    assert.match(afterDeletion.text, /action="\/\?\/save"[^]*Typed after the deletion<\/textarea>[^]*<option value="" selected[^]*Create document/);
+    assert.match((await call('/?/save', member, 403, { body: 'Older page', revision: named.revision })).text, /This document is no longer available/);
+    await verifyEmpty();
+    await call('/?/save', member, 303, { body: 'Typed after the deletion', revision: '' });
+    const again = await savedHead();
+    const replaced = await call(`/?/save&document=${named.id}`, member, 403, { body: 'Typed for the deleted one', revision: named.revision });
+    assert.match(replaced.text, /This document is no longer available/);
+    await call('/?/save', member, 409, { body: 'Typed for the deleted one', revision: '' });
+    assert.equal((await call('/export?format=md', member, 200)).text, 'Typed after the deletion', 'A newer document is not overwritten');
+    await call(`/?/delete&document=${again.id}`, member, 303, { revision: again.revision, confirm: 'yes' });
     await verifyEmpty();
 
     await call('/?/save', member, 303, { body: 'New closure data', revision: '' });
