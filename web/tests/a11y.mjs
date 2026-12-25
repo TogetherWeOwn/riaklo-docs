@@ -300,4 +300,28 @@ await runEditorAudit(async ({ page, context, open, audit, access, holdNextSave }
     await saved.waitFor();
     assert.equal(await editor.inputValue(), unsent);
   }
+
+  // Another device can delete the document while text is typed here. The text can become a new document.
+  const unavailable = page.getByRole('alert').filter({ hasText: 'Save failed. This document is no longer available. Copy your draft' });
+  for (const reload of access ? [false, true] : []) {
+    const orphan = 'Typed after the deletion, reload ' + reload;
+    await scriptsReady(page);
+    await editor.fill(orphan);
+    await access.deleteDocument();
+    await save.click();
+    await unavailable.waitFor();
+    if (reload) {
+      await page.reload();
+      await unavailable.waitFor();
+      await scriptsReady(page);
+    }
+    assert.equal(await editor.inputValue(), orphan);
+    assert.equal(await exports.count(), 0);
+    await audit('Draft of a deleted document');
+    await create.click();
+    await saved.waitFor();
+    await page.reload();
+    await saved.waitFor();
+    assert.equal(await editor.inputValue(), orphan);
+  }
 });

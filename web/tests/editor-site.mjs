@@ -109,6 +109,7 @@ async function localSite(origin, key, token, access) {
       const statements = unstable_splitSqlQuery(await readFile(resolve(migrations, name), 'utf8'));
       await db.batch(statements.map(statement => db.prepare(statement)));
     }
+    access.deleteDocument = () => db.prepare('DELETE FROM documents').run();
     return worker;
   } catch (error) {
     await worker.dispose();
