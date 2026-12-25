@@ -1,6 +1,6 @@
 <script lang="ts">
   import { enhance, type SubmitFunction } from '$app/forms';
-  import { onMount } from 'svelte';
+  import { afterNavigate, beforeNavigate } from '$app/navigation';
   import { forgetPendingSave, readPendingSave, rememberPendingSave } from '#lib/pending-save.ts';
   import type { Document } from '#lib/server/document.ts';
   import type { PageProps } from './$types';
@@ -27,7 +27,12 @@
   const saveErrorId = $derived(saveRequestError ? saveRequestError.requestId ?? data.requestId : form?.requestId);
   const saveStatus = $derived(saving ? 'Saving…' : saveError ? '' : edited ? 'Unsaved changes' : savedDocument ? 'Saved' : '');
 
-  onMount(() => {
+  // Links inside the app replace this page without a reload, so the browser cannot bring typed text back.
+  beforeNavigate(({ willUnload }) => {
+    if (edited && !willUnload) rememberPendingSave(data.draftScope, { revision, body: draftBody, sent });
+  });
+
+  afterNavigate(() => {
     const pending = readPendingSave(canEdit ? data.draftScope : undefined);
     if (!pending) return;
     sent = pending.sent ?? [];
@@ -37,6 +42,8 @@
     }
     draft = { data, body: pending.body };
     recoveredRevision = pending.revision;
+    // Nothing was sent, so this is only typed text and the page holds it again.
+    if (!sent.length) return forgetPendingSave();
     const retry = [pending.revision, ...sent].includes(savedDocument?.revision ?? '');
     saveRequestError = {
       retry,
