@@ -109,6 +109,7 @@
       <textarea id="document" name="body" rows="16" spellcheck="true" readonly={!canEdit || saving}
         bind:value={() => draftBody, (body) => draft = { data, body }}></textarea>
       <input type="hidden" name="save" value={saveId} />
+      <input type="hidden" name="account" value={data.account} />
       {#each sent as id (id)}<input type="hidden" name="sent" value={id} />{/each}
       {#key confirmed}
         <!-- Going back restores typed text on a page that opened the latest save. A restored select keeps the page from
@@ -144,6 +145,7 @@
       <input id="import-file" name="file" type="file" aria-describedby="import-format-help" accept=".md,.markdown,.htm,.html" required />
       <p id="import-format-help">HTML imports keep text, links, lists, and basic formatting. Markdown imports display raw HTML as text.</p>
       <input type="hidden" name="revision" value={savedDocument?.revision ?? ''} />
+      <input type="hidden" name="account" value={data.account} />
       <button type="submit" disabled={saving || edited || !!saveError}>
         {savedDocument ? 'Replace with imported file' : 'Import document'}
       </button>

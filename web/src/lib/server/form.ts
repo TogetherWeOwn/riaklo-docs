@@ -57,5 +57,5 @@ export async function readImportForm(event: RequestEvent) {
     failRequest(event, 400, 'Save the file as UTF-8 and try again.');
   }
   const revision = form.get('revision');
-  return { body, revision: typeof revision === 'string' ? revision : '', format };
+  return { body, revision: typeof revision === 'string' ? revision : '', format, account: form.get('account') };
 }

@@ -678,6 +678,24 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     await call(`/?/delete&document=${named.id}`, member, 303, { revision: named.revision, confirm: 'yes' });
     await verifyEmpty();
 
+    // Another tab can sign in to a different account while a page stays open. Its first save names no document yet.
+    members.set('writer', { apps: ['docs'], export_apps: ['docs'] });
+    members.set('housemate', { apps: ['docs'], export_apps: ['docs'] });
+    const housemate = await cookie('housemate');
+    const openPage = (await call('/', await cookie('writer'), 200)).text;
+    const hidden = [...openPage.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)"/g)].map(match => match.slice(1));
+    const written = { ...Object.fromEntries(hidden), revision: '', body: 'Written by the first account' };
+    const refused = await call('/?/save', housemate, 403, written);
+    assert.match(refused.text, /A different account is signed in now\. Copy your draft/);
+    assert.ok(refused.text.includes(written.body), 'The refused page keeps the draft');
+    const imported = upload('notes.md', 'Imported by the first account', '');
+    for (const [name, value] of hidden) imported.set(name, value);
+    await call('/?/import', housemate, 403, imported);
+    await call('/export?format=md', housemate, 404);
+    await call('/?/save', await cookie('writer'), 303, written);
+    assert.equal((await call('/export?format=md', await cookie('writer'), 200)).text, written.body,
+      'The same account can save after it signs in again');
+
     await call('/?/save', member, 303, { body: 'Delete with in-flight save', revision: '' });
     const active = await db.prepare('SELECT id, revision FROM documents WHERE owner = ?').bind(ownerKey).first();
     const started = Promise.withResolvers();
