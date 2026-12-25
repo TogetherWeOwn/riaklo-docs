@@ -14,19 +14,20 @@ import { unstable_splitSqlQuery } from 'wrangler';
 
 const lane = 'docsa11y';
 const localHost = 'ts-riaklo-' + lane + '-web.example.workers.dev';
+const readOnlyOrigin = 'https://ts-riaklo-' + lane + 'readonly-web.example.workers.dev';
 const issuer = 'https://ts-riaklo-' + lane + '-core.example.workers.dev';
 const storageOrigin = 'https://storage.example.test';
 const cookieName = '__Host-document-session';
 const subject = 'accessibility-fixture';
 
-async function localSite(origin, key, token) {
+async function localSite(origin, key, token, access) {
   const bundle = resolve(process.env.A11Y_BUNDLE ?? '.svelte-kit/a11y-worker');
   const assets = resolve(process.env.A11Y_ASSETS ?? '.svelte-kit/cloudflare/client');
   const api = resolve(process.env.A11Y_API ?? '../workers/api/build');
   const migrations = resolve(process.env.A11Y_MIGRATIONS ?? '../workers/api/migrations');
   const compatibilityDate = '2026-12-04';
   const bodies = new Map();
-  const worker = new Miniflare(convertV4MiniflareOptions({
+  const options = {
     workers: [
       {
         name: 'web',
@@ -60,7 +61,7 @@ async function localSite(origin, key, token) {
             assert.equal(url.origin, issuer);
             assert.equal(request.method, 'GET');
             if (url.pathname === '/api/v1/account-session') {
-              return Response.json({ sub: subject, account_id, delete_after: null });
+              return Response.json({ sub: subject, account_id, delete_after: access.closing ? 4_102_444_800 : null });
             }
             assert.equal(url.pathname, '/billing/v1/entitlements');
             return Response.json({ account_id, apps: ['docs'], export_apps: ['docs'] });
@@ -93,7 +94,15 @@ async function localSite(origin, key, token) {
         }
       }
     ]
-  }));
+  };
+  const [web] = options.workers;
+  options.workers.push({
+    ...web,
+    name: 'web-read-only',
+    routes: [readOnlyOrigin + '/*'],
+    bindings: { ...web.bindings, DOCS_ORIGIN: readOnlyOrigin, DOCS_READ_ONLY: 'true' }
+  });
+  const worker = new Miniflare(convertV4MiniflareOptions(options));
   try {
     const db = await worker.getD1Database('DOCUMENTS_DB', 'api');
     for (const name of (await readdir(migrations)).filter(name => name.endsWith('.sql')).sort()) {
@@ -138,16 +147,20 @@ export async function withEditorSite(exercise) {
   assert.ok(typeof token === 'string' && token.length > 0, 'Missing synthetic core token');
   const server = hosted ? undefined : await localHttps();
   const origin = hosted ?? 'https://' + localHost + ':' + server.address().port;
+  const access = { readOnly: false, closing: false };
   let worker;
   let browser;
   try {
     if (server) {
-      worker = await localSite(origin, key, token);
+      worker = await localSite(origin, key, token, access);
       // Serve native downloads over HTTPS and keep the app's origin and secure-cookie checks in use.
       server.on('request', async (request, outgoing) => {
         try {
-          const response = await worker.dispatchFetch(origin + request.url, {
-            method: request.method, headers: request.headers, redirect: 'manual',
+          const site = access.readOnly ? readOnlyOrigin : origin;
+          const headers = { ...request.headers };
+          if (headers.origin === origin) headers.origin = site;
+          const response = await worker.dispatchFetch(site + request.url, {
+            method: request.method, headers, redirect: 'manual',
             body: ['GET', 'HEAD'].includes(request.method) ? undefined : await buffer(request)
           });
           outgoing.writeHead(response.status, Object.fromEntries(response.headers));
@@ -173,7 +186,7 @@ export async function withEditorSite(exercise) {
     async function signIn(context) {
       await context.addCookies([{ name: cookieName, value: cookie, url: origin, secure: true, httpOnly: true }]);
     }
-    await exercise({ browser, origin, sha, open, signIn, ignoreHTTPSErrors: !!server });
+    await exercise({ browser, origin, sha, open, signIn, access: server && access, ignoreHTTPSErrors: !!server });
   } finally {
     await browser?.close();
     if (server) await new Promise(resolve => server.close(resolve));
