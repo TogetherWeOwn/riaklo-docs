@@ -6,16 +6,19 @@
   import type { PageProps } from './$types';
 
   let { data, form }: PageProps = $props();
-  let confirmed = $state.raw<{ data: PageProps['data']; document: Document | null }>();
+  let confirmed = $state.raw<{ data: PageProps['data']; document: Document }>();
   const deniedSave = $derived(form?.deniedSave);
   const signedIn = $derived(deniedSave?.signedIn ?? data.signedIn);
-  const canEdit = $derived(!deniedSave && data.canEdit);
+  let saveRequestError = $state<{ message: string; requestId?: string; retry: boolean; unavailable?: boolean }>();
+  const unavailable = $derived(saveRequestError ? saveRequestError.unavailable : form?.unavailable);
+  const memberCanEdit = $derived(!deniedSave && data.canEdit);
+  const canEdit = $derived(memberCanEdit && !unavailable);
   const canExport = $derived(deniedSave?.canExport ?? data.canExport);
-  const savedDocument = $derived(deniedSave ? null : confirmed?.data === data ? confirmed.document : data.document);
+  const savedDocument = $derived(deniedSave || unavailable ? null : confirmed?.data === data ? confirmed.document : data.document);
   let draft = $state.raw<{ data: PageProps['data']; body: string }>();
   let recoveredRevision = $state<string>();
+  let editor = $state.raw<HTMLTextAreaElement>();
   let saving = $state(false);
-  let saveRequestError = $state<{ message: string; requestId?: string; retry: boolean; unavailable?: boolean }>();
   let saveId = $state<string>(crypto.randomUUID());
   // The saves sent since the last confirmed one. A lost reply can leave any of them as the saved document.
   let sent = $derived(form?.sent ?? []);
@@ -24,18 +27,18 @@
   const revision = $derived(recoveredRevision ?? form?.revision ?? savedDocument?.revision ?? '');
   const saveError = $derived(saveRequestError?.message ?? form?.message);
   const retrySave = $derived(saveRequestError?.retry ?? form?.retrySave);
-  const unavailable = $derived(saveRequestError ? saveRequestError.unavailable : form?.unavailable);
   const saveErrorId = $derived(saveRequestError ? saveRequestError.requestId ?? data.requestId : form?.requestId);
   const saveStatus = $derived(saving ? 'Saving…' : saveError ? '' : edited ? 'Unsaved changes' : savedDocument ? 'Saved' : '');
 
   // Links inside the app replace this page without a reload, so the browser cannot bring typed text back.
   beforeNavigate(({ willUnload }) => {
-    if (edited && !willUnload) rememberPendingSave(data.draftScope, { revision, body: draftBody, sent });
+    if (edited && !willUnload) rememberPendingSave(data.draftScope, { revision, body: draftBody, sent, unavailable });
   });
 
   afterNavigate(() => {
+    saveRequestError = undefined;
     // A page that answers a refused save already shows the text it was sent, which can be newer than the stored draft.
-    const pending = readPendingSave(canEdit || !form ? data.draftScope : undefined);
+    const pending = readPendingSave(memberCanEdit || !form ? data.draftScope : undefined);
     if (!pending) return;
     sent = pending.sent ?? [];
     if (savedDocument?.body === pending.body) {
@@ -44,20 +47,18 @@
     }
     draft = { data, body: pending.body };
     recoveredRevision = pending.revision;
-    saveRequestError = undefined;
     // The member may be able to edit again soon, so the stored draft stays until then.
-    if (!canEdit) {
+    if (!memberCanEdit) {
       saveRequestError = { retry: false, message: 'You cannot save right now. Copy your draft to keep your changes.' };
       return;
     }
     // Nothing was sent, so this is only typed text and the page holds it again.
     if (!sent.length) return forgetPendingSave();
-    if (!savedDocument && pending.revision) {
-      recoveredRevision = '';
+    if (pending.unavailable || (!savedDocument && pending.revision)) {
       saveRequestError = {
         retry: false,
         unavailable: true,
-        message: 'This document is no longer available. Copy your draft, or create a new document from it.'
+        message: 'This document is no longer available. Copy your draft to keep your changes.'
       };
       return;
     }
@@ -101,13 +102,14 @@
           forgetPendingSave();
         }
         if (result.type === 'failure' && result.data?.unavailable) {
-          confirmed = { data: submittedData, document: null };
-          recoveredRevision = undefined;
+          rememberPendingSave(submittedData.draftScope, { revision: String(result.data.revision), body, sent, unavailable: true });
         }
         const focused = document.activeElement;
         await update({ refreshAll: false, reset: false, navigate: false });
         if (result.type === 'success' && focused instanceof HTMLElement && focused.isConnected
           && document.activeElement === document.body) focused.focus({ preventScroll: true });
+        // The save button is gone, and copying the text comes next.
+        if (unavailable) editor?.focus({ preventScroll: true });
       } finally {
         saving = false;
       }
@@ -134,7 +136,7 @@
   {#if signedIn || form?.message}
     <form method="POST" action={savedDocument ? `/?/save&document=${savedDocument.id}` : '/?/save'} aria-labelledby="editor-heading" use:enhance={save}>
       <label for="document">Document Markdown</label>
-      <textarea id="document" name="body" rows="16" spellcheck="true" readonly={!canEdit || saving}
+      <textarea bind:this={editor} id="document" name="body" rows="16" spellcheck="true" readonly={!canEdit || saving}
         bind:value={() => draftBody, (body) => draft = { data, body }}></textarea>
       <input type="hidden" name="save" value={saveId} />
       {#each sent as id (id)}<input type="hidden" name="sent" value={id} />{/each}
@@ -154,7 +156,7 @@
       <p class="feedback" role="alert">{#if saveError}{savedDocument || revision || unavailable ? 'Save failed.' : 'Create document failed.'} {saveError} {saveRequestError && !saveRequestError.requestId ? 'Editor request ID' : 'Request ID'} <code>{saveErrorId}</code>{/if}</p>
       <div class="actions">
         {#if canEdit}<button type="submit" aria-disabled={saving}>{retrySave ? (savedDocument || revision ? 'Retry save' : 'Retry creating document') : savedDocument ? 'Save changes' : 'Create document'}</button>{/if}
-        {#if saveError && canEdit}<a href="/" data-sveltekit-reload onclick={forgetPendingSave}>Reopen saved document</a>{/if}
+        {#if saveError && memberCanEdit}<a href="/" data-sveltekit-reload onclick={forgetPendingSave}>Reopen saved document</a>{/if}
       </div>
       {#if canExport && (savedDocument || (form?.message && !unavailable))}
         <nav class="actions" aria-label="Export saved document">
@@ -186,7 +188,7 @@
   {#if savedDocument && data.canViewVersions && !edited && !saving && !saveError}
     <p><a href={`/versions?document=${savedDocument.id}`}>Version history</a></p>
   {/if}
-  {#if savedDocument && data.canDelete && !saving}
+  {#if savedDocument && canEdit && data.canDelete && !saving}
     <details>
       <summary>Delete saved document</summary>
       <form method="POST" action={`/?/delete&document=${savedDocument.id}`} aria-label="Delete saved document">

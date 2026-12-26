@@ -301,23 +301,35 @@ await runEditorAudit(async ({ page, context, open, audit, access, holdNextSave }
     assert.equal(await editor.inputValue(), unsent);
   }
 
-  // Another device can delete the document while text is typed here. The text can become a new document.
+  // Another device can delete the document while text is typed here. The text stays for copying, and the page cannot store it.
   const unavailable = page.getByRole('alert').filter({ hasText: 'Save failed. This document is no longer available. Copy your draft' });
-  for (const reload of access ? [false, true] : []) {
-    const orphan = 'Typed after the deletion, reload ' + reload;
+  const reopen = page.getByRole('link', { name: 'Reopen saved document' });
+  for (const round of access ? ['stay', 'reload', 'reload without a revision'] : []) {
+    const orphan = 'Typed after the deletion, ' + round;
     await scriptsReady(page);
     await editor.fill(orphan);
+    // Going back can restore the text without its revision.
+    if (round.endsWith('revision')) await page.locator('select[name="revision"]').evaluate(select => select.selectedIndex = 0);
     await access.deleteDocument();
     await save.click();
     await unavailable.waitFor();
-    if (reload) {
-      await page.reload();
-      await unavailable.waitFor();
+    await page.waitForFunction(() => document.activeElement?.id === 'document');
+    await assertFocused(editor);
+    for (const revisit of round !== 'stay' ? [() => page.reload(), () => home.click()] : []) {
+      await revisit();
       await scriptsReady(page);
+      await unavailable.waitFor();
     }
     assert.equal(await editor.inputValue(), orphan);
+    assert.equal(await editor.isEditable(), false);
     assert.equal(await exports.count(), 0);
+    assert.equal(await page.getByRole('button', { name: /create|save|import|delete/i }).count(), 0);
     await audit('Draft of a deleted document');
+    await reopen.click();
+    await unavailable.waitFor({ state: 'detached' });
+    await scriptsReady(page);
+    assert.equal(await editor.inputValue(), '');
+    await editor.fill(orphan);
     await create.click();
     await saved.waitFor();
     await page.reload();

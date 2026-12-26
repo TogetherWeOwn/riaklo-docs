@@ -145,12 +145,13 @@ export const actions: Actions = {
       event.locals.skipDocument = true;
       return fail(503, { ...draft, retrySave: true, message: 'Save could not be confirmed. Try again or reopen the saved document.' });
     };
-    // A deleted document and another member's document get this same answer. The draft can only become a new document.
+    // A deleted document and another member's document get this same answer. Another account can be signed in by now,
+    // so the page must not offer to store the draft again.
     const unavailable = () => {
       event.locals.skipDocument = true;
       return fail(403, {
-        ...draft, revision: '', unavailable: true,
-        message: 'This document is no longer available. Copy your draft, or create a new document from it.'
+        ...draft, unavailable: true,
+        message: 'This document is no longer available. Copy your draft to keep your changes.'
       });
     };
     let response = await submit(event, member.subject, { body, revision, id }, checkedAt);

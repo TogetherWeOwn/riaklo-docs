@@ -324,6 +324,21 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     documents.set(headObject, draft.body);
     await call('/?/save', other, 303, { body: 'Other owned document' });
 
+    // Another account can sign in while the owner's page stays open. Nothing on the refused page may store the text there.
+    members.set('newcomer', { apps: ['docs'], export_apps: ['docs'] });
+    const newcomer = await cookie('newcomer');
+    for (const revision of [headRevision, '']) {
+      const refused = await call(save, newcomer, 403, { body: 'Typed by the owner', revision });
+      assert.match(refused.text, /<textarea[^>]* readonly[^>]*>\s*Typed by the owner<\/textarea>/);
+      assert.doesNotMatch(refused.text, /<button[^>]*>(?:Create|Save|Retry|Import|Delete)/);
+      const kept = refused.text.match(/<option value="([^"]*)" selected/)[1];
+      assert.equal(kept, revision);
+      if (kept) await call('/?/save', newcomer, 403, { body: 'Typed by the owner', revision: kept });
+      await call(save, newcomer, 403, { body: 'Typed by the owner', revision: kept });
+    }
+    await call('/export?format=md', newcomer, 404);
+    members.delete('newcomer');
+
     const beforeDenials = storageRequests;
     const absent = randomUUID();
     // Every editor page names its next save with a random ID.
@@ -335,7 +350,7 @@ test('document permission matrix on built Workers with D1 and fake body storage'
       if (path === save) {
         assert.ok(crossMember.text.includes('foreign edit</textarea>'), 'The refused page keeps the draft');
         assert.match(crossMember.text, /This document is no longer available\. Copy your draft/);
-        assert.ok(!crossMember.text.includes(id) && !crossMember.text.includes('Other owned document'));
+        assert.ok(!crossMember.text.includes('Other owned document'));
       }
       await call(path, null, 401, form);
       await call(path, revoked, 401, form);
@@ -707,9 +722,8 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     await tick();
     await verifyEmpty();
 
-    // The form that a page without scripts gets back after the deletion can create a new document.
     const afterDeletion = await call(`/?/save&document=${named.id}`, member, 403, { body: 'Typed after the deletion', revision: named.revision });
-    assert.match(afterDeletion.text, /action="\/\?\/save"[^]*Typed after the deletion<\/textarea>[^]*<option value="" selected[^]*Create document/);
+    assert.match(afterDeletion.text, /Typed after the deletion<\/textarea>/);
     assert.match((await call('/?/save', member, 403, { body: 'Older page', revision: named.revision })).text, /This document is no longer available/);
     await verifyEmpty();
     await call('/?/save', member, 303, { body: 'Typed after the deletion', revision: '' });

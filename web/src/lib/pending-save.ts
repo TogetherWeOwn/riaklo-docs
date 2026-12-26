@@ -5,6 +5,7 @@ interface PendingSave {
   revision: string;
   body: string;
   sent?: string[];
+  unavailable?: boolean;
 }
 
 export function forgetPendingSave() {
