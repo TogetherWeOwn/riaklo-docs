@@ -17,6 +17,8 @@
   let saving = $state(false);
   let saveRequestError = $state<{ message: string; requestId?: string; retry: boolean }>();
   let saveId = $state<string>(crypto.randomUUID());
+  // Include the account key so the browser does not restore one account's typed text into another's page.
+  const bodyField = $derived(data.account ? `body-${data.account}` : 'body');
   // The saves sent since the last confirmed one. A lost reply can leave any of them as the saved document.
   let sent = $derived(form?.sent ?? []);
   const draftBody = $derived(draft?.data === data ? draft.body : form?.body ?? savedDocument?.body ?? '');
@@ -47,7 +49,7 @@
 
   const save: SubmitFunction = ({ formData, cancel }) => {
     if (saving || !canEdit) return cancel();
-    const body = String(formData.get('body') ?? '').replaceAll('\r\n', '\n');
+    const body = String(formData.get(bodyField) ?? '').replaceAll('\r\n', '\n');
     const submittedData = data;
     formData.set('confirmation', 'inline');
     sent = [...new Set([...formData.getAll('sent'), formData.get('save')].map(String))];
@@ -106,7 +108,7 @@
   {#if signedIn || form?.message}
     <form method="POST" action={savedDocument ? `/?/save&document=${savedDocument.id}` : '/?/save'} aria-labelledby="editor-heading" use:enhance={save}>
       <label for="document">Document Markdown</label>
-      <textarea id="document" name="body" rows="16" spellcheck="true" readonly={!canEdit || saving}
+      <textarea id="document" name={bodyField} rows="16" spellcheck="true" readonly={!canEdit || saving}
         bind:value={() => draftBody, (body) => draft = { data, body }}></textarea>
       <input type="hidden" name="save" value={saveId} />
       <input type="hidden" name="account" value={data.account} />
