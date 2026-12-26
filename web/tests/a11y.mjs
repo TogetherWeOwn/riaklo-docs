@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { assertFocused, downloadWithKeyboard, runEditorAudit, tabTo } from './a11y-site.mjs';
 
-await runEditorAudit(async ({ page, context, open, audit, holdNextSave }) => {
+await runEditorAudit(async ({ page, context, open, audit, signInAs, holdNextSave }) => {
   const draft = '# Synthetic accessibility document';
   const editor = page.getByRole('textbox', { name: 'Document Markdown' });
   const status = page.getByRole('status', { includeHidden: true });
@@ -232,4 +232,124 @@ await runEditorAudit(async ({ page, context, open, audit, holdNextSave }) => {
   }
   await open();
   assert.equal(await editor.inputValue(), draft + '\n\nConfirmed edit');
+
+  // Text typed under one account must not return on Back after another account signs in,
+  // while the same account pressing Back still gets its own draft back.
+  if (signInAs) {
+    const editorUrl = new URL('/', page.url()).href;
+    const awayUrl = new URL('/support/export', page.url()).href;
+    const leaks = [];
+    const waitSettled = async target => {
+      await target.getByRole('status', { includeHidden: true }).filter({ hasText: /^Saved$/ })
+        .or(target.getByRole('alert').filter({ hasText: /\S/ })).waitFor();
+    };
+    const submitEditor = async (target, buttonName, javaScriptEnabled) => {
+      const button = target.getByRole('button', { name: buttonName, exact: true });
+      if (javaScriptEnabled) {
+        await Promise.all([
+          target.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).search.startsWith('?/save')),
+          button.click()
+        ]);
+      } else {
+        await Promise.all([target.waitForEvent('load'), button.click()]);
+      }
+      await waitSettled(target);
+    };
+    const openContext = async javaScriptEnabled => {
+      const ctx = await context.browser().newContext({ javaScriptEnabled, ignoreHTTPSErrors: true });
+      await ctx.route('https://static.cloudflareinsights.com/**', route => route.abort());
+      return ctx;
+    };
+    for (const javaScriptEnabled of [true, false]) {
+      const mode = javaScriptEnabled ? 'js' : 'nojs';
+      const firstEmptyCtx = await openContext(javaScriptEnabled);
+      try {
+        const tab = await firstEmptyCtx.newPage();
+        tab.setDefaultTimeout(10_000);
+        const tabEditor = tab.getByRole('textbox', { name: 'Document Markdown' });
+        const firstSecret = `First account secret (${mode})`;
+        await signInAs(firstEmptyCtx, `first-${mode}`);
+        await tab.goto(editorUrl);
+        if (javaScriptEnabled) await scriptsReady(tab);
+        await tabEditor.fill(firstSecret);
+        await tab.goto(awayUrl);
+        await signInAs(firstEmptyCtx, `second-${mode}`);
+        await tab.goBack();
+        await tabEditor.waitFor();
+        if (javaScriptEnabled) await scriptsReady(tab);
+        const seen = await tabEditor.inputValue();
+        await submitEditor(tab, 'Create document', javaScriptEnabled);
+        await tab.goto(editorUrl);
+        await tabEditor.waitFor();
+        const stored = await tabEditor.inputValue();
+        if (seen !== '' || stored !== '') leaks.push({ javaScriptEnabled, case: 'empty-second', seen, stored });
+      } finally {
+        await firstEmptyCtx.close();
+      }
+
+      const existingCtx = await openContext(javaScriptEnabled);
+      try {
+        const secondOwn = 'Second account own text';
+        const secondId = `second-existing-${mode}`;
+        const seedPage = await existingCtx.newPage();
+        seedPage.setDefaultTimeout(10_000);
+        await signInAs(existingCtx, secondId);
+        await seedPage.goto(editorUrl);
+        if (javaScriptEnabled) await scriptsReady(seedPage);
+        await seedPage.getByRole('textbox', { name: 'Document Markdown' }).fill(secondOwn);
+        await submitEditor(seedPage, 'Create document', javaScriptEnabled);
+        await seedPage.getByRole('status', { includeHidden: true }).filter({ hasText: /^Saved$/ }).waitFor();
+        await seedPage.close();
+
+        const tab = await existingCtx.newPage();
+        tab.setDefaultTimeout(10_000);
+        const tabEditor = tab.getByRole('textbox', { name: 'Document Markdown' });
+        await signInAs(existingCtx, `first-existing-${mode}`);
+        await tab.goto(editorUrl);
+        if (javaScriptEnabled) await scriptsReady(tab);
+        await tabEditor.fill(`First account secret over existing (${mode})`);
+        await tab.goto(awayUrl);
+        await signInAs(existingCtx, secondId);
+        await tab.goBack();
+        await tabEditor.waitFor();
+        if (javaScriptEnabled) await scriptsReady(tab);
+        const seen = await tabEditor.inputValue();
+        await submitEditor(tab, 'Save changes', javaScriptEnabled);
+        await tab.goto(editorUrl);
+        await tabEditor.waitFor();
+        const stored = await tabEditor.inputValue();
+        if (seen !== secondOwn || stored !== secondOwn) leaks.push({ javaScriptEnabled, case: 'existing-second', seen, stored });
+      } finally {
+        await existingCtx.close();
+      }
+
+      const sameCtx = await openContext(javaScriptEnabled);
+      try {
+        const ownDraft = `Own unsaved draft (${mode})`;
+        const tab = await sameCtx.newPage();
+        tab.setDefaultTimeout(10_000);
+        const ownEditor = tab.getByRole('textbox', { name: 'Document Markdown' });
+        await signInAs(sameCtx, `returning-${mode}`);
+        await tab.goto(editorUrl);
+        if (javaScriptEnabled) await scriptsReady(tab);
+        await ownEditor.fill(ownDraft);
+        await tab.goto(awayUrl);
+        await tab.goBack();
+        await ownEditor.waitFor();
+        if (javaScriptEnabled) {
+          await tab.getByRole('status', { includeHidden: true }).filter({ hasText: /^Unsaved changes$/ }).waitFor();
+          await scriptsReady(tab);
+        }
+        assert.equal(await ownEditor.inputValue(), ownDraft, `Same account Back must restore (${mode})`);
+        await submitEditor(tab, 'Create document', javaScriptEnabled);
+        await tab.getByRole('status', { includeHidden: true }).filter({ hasText: /^Saved$/ }).waitFor();
+        await tab.goto(editorUrl);
+        await ownEditor.waitFor();
+        assert.equal(await ownEditor.inputValue(), ownDraft, `Same account restored draft must save (${mode})`);
+      } finally {
+        await sameCtx.close();
+      }
+    }
+    assert.deepEqual(leaks, [], 'Second account must neither see nor store first account text');
+  }
 });

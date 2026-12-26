@@ -52,15 +52,21 @@ async function localSite(origin, key, token) {
         serviceBindings: {
           DOCUMENTS: 'api',
           CORE_AUTH: request => {
-            if (request.headers.get('authorization') !== 'Bearer ' + token) {
+            const auth = request.headers.get('authorization');
+            if (!auth?.startsWith('Bearer ' + token)) {
               return new Response(null, { status: 401 });
             }
-            const account_id = 'fixture-account';
+            const suffix = auth.slice(('Bearer ' + token).length);
+            if (suffix && (suffix.length < 2 || !suffix.startsWith(':'))) {
+              return new Response(null, { status: 401 });
+            }
+            const member = suffix ? suffix.slice(1) : subject;
+            const account_id = member === subject ? 'fixture-account' : 'fixture-' + member;
             const url = new URL(request.url);
             assert.equal(url.origin, issuer);
             assert.equal(request.method, 'GET');
             if (url.pathname === '/api/v1/account-session') {
-              return Response.json({ sub: subject, account_id, delete_after: null });
+              return Response.json({ sub: member, account_id, delete_after: null });
             }
             assert.equal(url.pathname, '/billing/v1/entitlements');
             return Response.json({ account_id, apps: ['docs'], export_apps: ['docs'] });
@@ -158,11 +164,15 @@ export async function withEditorSite(exercise) {
       });
     }
     browser = await chromium.launch({ args: server ? ['--host-resolver-rules=MAP ' + localHost + ' 127.0.0.1'] : [] });
-    const cookie = await new EncryptJWT({ subject, token })
+    const sessionCookie = (member = subject) => new EncryptJWT({
+      subject: member,
+      token: member === subject ? token : `${token}:${member}`
+    })
       .setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
       .setAudience(cookieName)
       .setExpirationTime('10m')
       .encrypt(Buffer.from(key, 'base64url'));
+    const cookie = await sessionCookie();
     async function open(page, path = '/') {
       const response = await page.goto(origin + path);
       assert.equal(response.status(), 200, path);
@@ -170,10 +180,15 @@ export async function withEditorSite(exercise) {
       return response;
     }
 
-    async function signIn(context) {
-      await context.addCookies([{ name: cookieName, value: cookie, url: origin, secure: true, httpOnly: true }]);
+    async function signIn(context, member) {
+      const value = member ? await sessionCookie(member) : cookie;
+      await context.addCookies([{ name: cookieName, value, url: origin, secure: true, httpOnly: true }]);
     }
-    await exercise({ browser, origin, sha, open, signIn, ignoreHTTPSErrors: !!server });
+    await exercise({
+      browser, origin, sha, open, signIn,
+      signInAs: server && ((context, member) => signIn(context, member)),
+      ignoreHTTPSErrors: !!server
+    });
   } finally {
     await browser?.close();
     if (server) await new Promise(resolve => server.close(resolve));
