@@ -671,6 +671,9 @@ await runEditorAudit(async ({ page, context, open, audit, signInAs, access, hold
           await tabEditor.waitFor();
           const stored = await tabEditor.inputValue();
           importRows.push({ mode, case: 'same', selected, fileCount, stored });
+          assert.equal(fileCount, 1, `Expected selected file to persist (${mode})`);
+          assert.match(selected, new RegExp(`note-c-${mode}\\.md$`), `Expected file name to match (${mode})`);
+          assert.equal(stored, `Sample note C (${mode})\n`, `Expected imported content to match (${mode})`);
         } finally {
           await sameCtx.close();
         }

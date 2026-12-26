@@ -39,7 +39,9 @@ export async function readImportForm(event: RequestEvent) {
   const bytes = await readForm(event, maxImportFormBytes);
   const form = await new Response(bytes, { headers: { 'content-type': contentType } }).formData()
     .catch(() => failRequest(event, 400, 'The upload could not be read. Choose the file again.'));
-  const [file, duplicate] = form.getAll('file');
+  const account = form.get('account');
+  const scoped = typeof account === 'string' && account ? form.getAll(`file-${account}`) : [];
+  const [file, duplicate] = scoped.length ? scoped : form.getAll('file');
   if (!(file instanceof File) || !file.name || duplicate !== undefined) {
     failRequest(event, 400, 'Choose one Markdown or HTML file to import.');
   }
@@ -57,5 +59,5 @@ export async function readImportForm(event: RequestEvent) {
     failRequest(event, 400, 'Save the file as UTF-8 and try again.');
   }
   const revision = form.get('revision');
-  return { body, revision: typeof revision === 'string' ? revision : '', format, account: form.get('account') };
+  return { body, revision: typeof revision === 'string' ? revision : '', format, account };
 }
