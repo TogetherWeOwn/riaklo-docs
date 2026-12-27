@@ -209,6 +209,27 @@ await runEditorAudit(async ({ page, context, open, audit, holdNextSave }) => {
     await page.getByRole('link', { name: 'Reopen saved document' }).click();
     await saved.waitFor();
 
+    // Links inside the app do not reload the page. Typed text must survive them, still paired with its own revision.
+    await scriptsReady(page);
+    await editor.fill('Typed before a link');
+    for (const name of ['Help and FAQs', 'Export help', 'Report a problem']) {
+      await page.getByRole('link', { name }).click();
+      await editor.waitFor({ state: 'detached' });
+      await page.goBack();
+      await status.filter({ hasText: /^Unsaved changes$/ }).waitFor();
+      assert.equal(await editor.inputValue(), 'Typed before a link');
+    }
+    await saveOnDevice('Another device again');
+    await Promise.all([
+      page.waitForResponse(response => new URL(response.url()).pathname === '/__data.json'),
+      page.getByRole('banner').getByRole('link').click()
+    ]);
+    await save.click();
+    await conflictOn(page).waitFor();
+    assert.equal(await editor.inputValue(), 'Typed before a link');
+    await page.getByRole('link', { name: 'Reopen saved document' }).click();
+    await saved.waitFor();
+
     // Without scripts, an error page replaces the lost reply and the member goes back.
     const form = await native.newPage();
     for (const texts of [[], ['Another device'], ['Another device', stored]]) {
