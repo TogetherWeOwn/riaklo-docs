@@ -15,7 +15,7 @@
   let draft = $state.raw<{ data: PageProps['data']; body: string }>();
   let recoveredRevision = $state<string>();
   let saving = $state(false);
-  let saveRequestError = $state<{ message: string; requestId?: string; retry: boolean }>();
+  let saveRequestError = $state<{ message: string; requestId?: string; retry: boolean; recovered?: boolean }>();
   let saveId = $state<string>(crypto.randomUUID());
   // The saves sent since the last confirmed one. A lost reply can leave any of them as the saved document.
   let sent = $derived(form?.sent ?? []);
@@ -40,10 +40,19 @@
     const retry = [pending.revision, ...sent].includes(savedDocument?.revision ?? '');
     saveRequestError = {
       retry,
-      message: retry ? 'Your previous save was interrupted. Retry to save your draft.'
+      recovered: true,
+      message: retry ? 'Your previous save was interrupted. Retry to save your draft. Reopening the saved document discards it.'
         : 'A newer revision exists. Copy your draft, then reopen the saved document and retry.'
     };
   });
+
+  // The connection can still be down, so text without a confirmed save goes along to the reopened page.
+  // That page compares it with the saved document. Its own link then discards it.
+  function reopen() {
+    if (retrySave && !saveRequestError?.recovered) {
+      rememberPendingSave(data.draftScope, { revision, body: draftBody, sent });
+    } else forgetPendingSave();
+  }
 
   const save: SubmitFunction = ({ formData, cancel }) => {
     if (saving || !canEdit) return cancel();
@@ -126,7 +135,7 @@
       <p class="feedback" role="alert">{#if saveError}{savedDocument || revision ? 'Save failed.' : 'Create document failed.'} {saveError} {saveRequestError && !saveRequestError.requestId ? 'Editor request ID' : 'Request ID'} <code>{saveErrorId}</code>{/if}</p>
       <div class="actions">
         {#if canEdit}<button type="submit" aria-disabled={saving}>{retrySave ? (savedDocument || revision ? 'Retry save' : 'Retry creating document') : savedDocument ? 'Save changes' : 'Create document'}</button>{/if}
-        {#if saveError && canEdit}<a href="/" data-sveltekit-reload onclick={forgetPendingSave}>Reopen saved document</a>{/if}
+        {#if saveError && canEdit}<a href="/" data-sveltekit-reload onclick={reopen}>Reopen saved document</a>{/if}
       </div>
       {#if canExport && (savedDocument || form?.message)}
         <nav class="actions" aria-label="Export saved document">

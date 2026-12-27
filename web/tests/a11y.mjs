@@ -111,6 +111,24 @@ await runEditorAudit(async ({ page, context, open, audit, holdNextSave }) => {
   await retrySave.click();
   await saved.waitFor();
 
+  // The link to the saved document cannot load it while the connection is down. The text must still be there afterwards.
+  const reopenLink = page.getByRole('link', { name: 'Reopen saved document' });
+  const offline = longer + '\n\nWritten offline';
+  await context.setOffline(true);
+  await editor.fill(offline);
+  await save.click();
+  await failure.waitFor();
+  await editor.fill(offline + '\n\nAnd after the failed save');
+  await Promise.all([page.waitForEvent('requestfailed'), reopenLink.click()]);
+  await context.setOffline(false);
+  await open();
+  await page.getByRole('alert').filter({ hasText: 'Your previous save was interrupted.' }).waitFor();
+  assert.equal(await editor.inputValue(), offline + '\n\nAnd after the failed save');
+  await reopenLink.click();
+  await saved.waitFor();
+  await page.waitForLoadState('networkidle');
+  assert.equal(await editor.inputValue(), longer);
+
   const other = await context.newPage();
   const native = await context.browser().newContext({
     javaScriptEnabled: false, ignoreHTTPSErrors: true, storageState: await context.storageState()
