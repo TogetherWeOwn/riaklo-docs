@@ -38,7 +38,9 @@
   });
 
   afterNavigate(() => {
+    // These belong to the page before this one. The new page has its own saved document and revision.
     saveRequestError = undefined;
+    recoveredRevision = undefined;
     // A page that answers a refused save already shows the text it was sent, which can be newer than the stored draft.
     const pending = readPendingSave(memberCanEdit || !form ? data.draftScope : undefined);
     if (!pending) return;

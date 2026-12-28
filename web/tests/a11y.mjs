@@ -230,6 +230,24 @@ await runEditorAudit(async ({ page, context, open, audit, signInAs, access, hold
     await page.getByRole('link', { name: 'Reopen saved document' }).click();
     await saved.waitFor();
 
+    // Another device can save the same text before the retry. The page then belongs to that save, without a conflict.
+    await scriptsReady(page);
+    await page.route(saveRequest, route => route.abort('failed'), { times: 1 });
+    await editor.fill('Saved elsewhere before the retry');
+    await save.click();
+    await failure.waitFor();
+    await page.reload();
+    await page.getByRole('alert').filter({ hasText: 'Your previous save was interrupted.' }).waitFor();
+    await saveOnDevice('Saved elsewhere before the retry');
+    await scriptsReady(page);
+    await page.getByRole('banner').getByRole('link').click();
+    await saved.waitFor();
+    await editor.fill('Typed after that save');
+    await save.click();
+    await saved.waitFor();
+    await saveOnDevice('Before the next part');
+    await open();
+
     // Without scripts, an error page replaces the lost reply and the member goes back.
     const form = await native.newPage();
     for (const texts of [[], ['Another device'], ['Another device', stored]]) {
@@ -473,6 +491,45 @@ await runEditorAudit(async ({ page, context, open, audit, signInAs, access, hold
       }
     }
     assert.deepEqual(leaks, [], 'Second account must neither see nor store first account text');
+
+    // Text typed after a deletion stays with the account that typed it, and never reaches the next one.
+    for (const sameAccount of access ? [true, false] : []) {
+      const ctx = await openContext(true);
+      try {
+        const tab = await ctx.newPage();
+        tab.setDefaultTimeout(10_000);
+        const tabEditor = tab.getByRole('textbox', { name: 'Document Markdown' });
+        const gone = tab.getByRole('alert').filter({ hasText: 'This document is no longer available.' });
+        await signInAs(ctx, `deleted-first-${sameAccount}`);
+        await tab.goto(editorUrl);
+        await scriptsReady(tab);
+        await tabEditor.fill('Saved before the deletion');
+        await submitEditor(tab, 'Create document', true);
+        await tabEditor.fill('Typed after the deletion');
+        await access.deleteDocument();
+        await submitEditor(tab, 'Save changes', true);
+        await gone.waitFor();
+        await tab.goto(awayUrl);
+        if (!sameAccount) await signInAs(ctx, 'deleted-second');
+        await tab.goBack();
+        await tabEditor.waitFor();
+        await scriptsReady(tab);
+        if (sameAccount) {
+          await gone.waitFor();
+          assert.equal(await tabEditor.inputValue(), 'Typed after the deletion');
+          assert.equal(await tabEditor.isEditable(), false);
+        } else {
+          assert.equal(await tabEditor.inputValue(), '', 'Second account must not see text of a deleted document');
+          assert.equal(await gone.count(), 0);
+          await submitEditor(tab, 'Create document', true);
+          await tab.goto(editorUrl);
+          await tabEditor.waitFor();
+          assert.equal(await tabEditor.inputValue(), '', 'Second account must not store text of a deleted document');
+        }
+      } finally {
+        await ctx.close();
+      }
+    }
 
     // A draft kept during a read-only window or requested closure must not reach a second account,
     // while the first account still gets its own draft back.
