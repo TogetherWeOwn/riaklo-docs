@@ -47,7 +47,7 @@ export const load: PageServerLoad = async (event) => {
     deletion: member ? event.url.searchParams.get('deletion') : null,
     canEdit,
     draftScope: member ? await draftScope(event) : undefined,
-    account: canEdit ? await accountKey(member.subject) : undefined,
+    account: member ? await accountKey(member.subject) : undefined,
     canExport: member?.canExport ?? false,
     document
   };
@@ -126,7 +126,8 @@ export const actions: Actions = {
     if (!preview(event)) failRequest(event, 404, 'Page unavailable.');
     const member = await documentMember(event);
     const form = await readEditorForm(event);
-    const body = (form.get('body') ?? '').replaceAll('\r\n', '\n');
+    const account = form.get('account');
+    const body = ((account ? form.get(`body-${account}`) : null) ?? form.get('body') ?? '').replaceAll('\r\n', '\n');
     // Empty when a browser put typed text back on a page that had opened a newer revision.
     const revision = form.get('revision') ?? '';
     const id = form.get('save') ?? '';
@@ -135,7 +136,7 @@ export const actions: Actions = {
       body, revision, sent, requestId: event.locals.requestId, retrySave: false,
       deniedSave: undefined as typeof event.locals.deniedSave
     };
-    const switched = !!member && await openedByOther(member.subject, form.get('account'));
+    const switched = !!member && await openedByOther(member.subject, account);
     if (!member?.canEdit || switched) {
       event.locals.deniedSave = { signedIn: !!member, canExport: !switched && (member?.canExport ?? false) };
       const denied = { ...draft, deniedSave: event.locals.deniedSave };
