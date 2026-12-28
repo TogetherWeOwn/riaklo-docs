@@ -111,6 +111,24 @@ await runEditorAudit(async ({ page, context, open, audit, signInAs, holdNextSave
   await retrySave.click();
   await saved.waitFor();
 
+  // The link to the saved document cannot load it while the connection is down. The text must still be there afterwards.
+  const reopenLink = page.getByRole('link', { name: 'Reopen saved document' });
+  const offline = longer + '\n\nWritten offline';
+  await context.setOffline(true);
+  await editor.fill(offline);
+  await save.click();
+  await failure.waitFor();
+  await editor.fill(offline + '\n\nAnd after the failed save');
+  await Promise.all([page.waitForEvent('requestfailed'), reopenLink.click()]);
+  await context.setOffline(false);
+  await open();
+  await page.getByRole('alert').filter({ hasText: 'Your previous save was interrupted.' }).waitFor();
+  assert.equal(await editor.inputValue(), offline + '\n\nAnd after the failed save');
+  await reopenLink.click();
+  await saved.waitFor();
+  await page.waitForLoadState('networkidle');
+  assert.equal(await editor.inputValue(), longer);
+
   const other = await context.newPage();
   const native = await context.browser().newContext({
     javaScriptEnabled: false, ignoreHTTPSErrors: true, storageState: await context.storageState()
@@ -188,6 +206,27 @@ await runEditorAudit(async ({ page, context, open, audit, signInAs, holdNextSave
     await save.click();
     await conflictOn(page).waitFor();
     assert.equal(await editor.inputValue(), 'Typed before leaving');
+    await page.getByRole('link', { name: 'Reopen saved document' }).click();
+    await saved.waitFor();
+
+    // Links inside the app do not reload the page. Typed text must survive them, still paired with its own revision.
+    await scriptsReady(page);
+    await editor.fill('Typed before a link');
+    for (const name of ['Help and FAQs', 'Export help', 'Report a problem']) {
+      await page.getByRole('link', { name }).click();
+      await editor.waitFor({ state: 'detached' });
+      await page.goBack();
+      await status.filter({ hasText: /^Unsaved changes$/ }).waitFor();
+      assert.equal(await editor.inputValue(), 'Typed before a link');
+    }
+    await saveOnDevice('Another device again');
+    await Promise.all([
+      page.waitForResponse(response => new URL(response.url()).pathname === '/__data.json'),
+      page.getByRole('banner').getByRole('link').click()
+    ]);
+    await save.click();
+    await conflictOn(page).waitFor();
+    assert.equal(await editor.inputValue(), 'Typed before a link');
     await page.getByRole('link', { name: 'Reopen saved document' }).click();
     await saved.waitFor();
 
