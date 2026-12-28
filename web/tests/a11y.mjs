@@ -437,5 +437,121 @@ await runEditorAudit(async ({ page, context, open, audit, signInAs, access, hold
       }
     }
     assert.deepEqual(leaks, [], 'Second account must neither see nor store first account text');
+
+    // A draft kept during a read-only window or requested closure must not reach a second account,
+    // while the first account still gets its own draft back.
+    if (access) {
+      const keepDraftText = 'Copy your draft to keep your changes.';
+      const readOnlyNotice = 'You cannot save right now.';
+      const interruptedText = 'Your previous save was interrupted.';
+      try {
+        for (const limit of ['readOnly', 'closing']) {
+          // Second account presses Back while the limit is still active, then reloads after it lifts.
+          const activeCtx = await openContext(true);
+          try {
+            const tab = await activeCtx.newPage();
+            tab.setDefaultTimeout(10_000);
+            const tabEditor = tab.getByRole('textbox', { name: 'Document Markdown' });
+            const tabKeep = tab.getByRole('alert').filter({ hasText: keepDraftText });
+            await signInAs(activeCtx, `limit-first-active-${limit}`);
+            await tab.goto(editorUrl);
+            await scriptsReady(tab);
+            await tabEditor.fill(`Kept draft active (${limit})`);
+            access[limit] = true;
+            await submitEditor(tab, 'Create document', true);
+            await tabKeep.waitFor();
+            await tab.reload();
+            await tabKeep.filter({ hasText: readOnlyNotice }).waitFor();
+            assert.equal(await tabEditor.inputValue(), `Kept draft active (${limit})`);
+            await tab.goto(awayUrl);
+            await signInAs(activeCtx, `limit-second-active-${limit}`);
+            await tab.goBack();
+            await tabEditor.waitFor();
+            await scriptsReady(tab);
+            assert.equal(await tabEditor.inputValue(), '', `Second account must not see kept draft while ${limit} is active`);
+            assert.equal(await tabKeep.count(), 0, `Second account must not get first account alert while ${limit} is active`);
+            access[limit] = false;
+            await tab.reload();
+            await tabEditor.waitFor();
+            await scriptsReady(tab);
+            assert.equal(await tabEditor.inputValue(), '', `Second account must not see kept draft after ${limit} ends`);
+            await submitEditor(tab, 'Create document', true);
+            await tab.goto(editorUrl);
+            await tabEditor.waitFor();
+            assert.equal(await tabEditor.inputValue(), '', `Second account must not store kept draft (${limit})`);
+          } finally {
+            access[limit] = false;
+            await activeCtx.close();
+          }
+
+          // Limit lifts before the second account signs in and presses Back into an editable page.
+          const liftedCtx = await openContext(true);
+          try {
+            const tab = await liftedCtx.newPage();
+            tab.setDefaultTimeout(10_000);
+            const tabEditor = tab.getByRole('textbox', { name: 'Document Markdown' });
+            const tabKeep = tab.getByRole('alert').filter({ hasText: keepDraftText });
+            await signInAs(liftedCtx, `limit-first-lifted-${limit}`);
+            await tab.goto(editorUrl);
+            await scriptsReady(tab);
+            await tabEditor.fill(`Kept draft lifted (${limit})`);
+            access[limit] = true;
+            await submitEditor(tab, 'Create document', true);
+            await tabKeep.waitFor();
+            await tab.goto(awayUrl);
+            access[limit] = false;
+            await signInAs(liftedCtx, `limit-second-lifted-${limit}`);
+            await tab.goBack();
+            await tabEditor.waitFor();
+            await scriptsReady(tab);
+            assert.equal(await tabEditor.inputValue(), '', `Second account must not see kept draft after ${limit} lifts`);
+            await submitEditor(tab, 'Create document', true);
+            await tab.goto(editorUrl);
+            await tabEditor.waitFor();
+            assert.equal(await tabEditor.inputValue(), '', `Second account must not store kept draft after ${limit} lifts`);
+          } finally {
+            access[limit] = false;
+            await liftedCtx.close();
+          }
+
+          // First account pressing Back during the limit still gets its own draft back and can save once it lifts.
+          const ownerCtx = await openContext(true);
+          try {
+            const ownKept = `Own kept draft (${limit})`;
+            const tab = await ownerCtx.newPage();
+            tab.setDefaultTimeout(10_000);
+            const tabEditor = tab.getByRole('textbox', { name: 'Document Markdown' });
+            const tabKeep = tab.getByRole('alert').filter({ hasText: keepDraftText });
+            await signInAs(ownerCtx, `limit-owner-${limit}`);
+            await tab.goto(editorUrl);
+            await scriptsReady(tab);
+            await tabEditor.fill(ownKept);
+            access[limit] = true;
+            await submitEditor(tab, 'Create document', true);
+            await tabKeep.waitFor();
+            await tab.goto(awayUrl);
+            await tab.goBack();
+            await tabKeep.filter({ hasText: readOnlyNotice }).waitFor();
+            assert.equal(await tabEditor.inputValue(), ownKept, `First account must get kept draft back during ${limit}`);
+            assert.equal(await tabEditor.isEditable(), false);
+            access[limit] = false;
+            await tab.reload();
+            await tab.getByRole('alert').filter({ hasText: interruptedText }).waitFor();
+            assert.equal(await tabEditor.inputValue(), ownKept, `First account must keep draft after ${limit} lifts`);
+            await submitEditor(tab, 'Retry creating document', true);
+            await tab.getByRole('status', { includeHidden: true }).filter({ hasText: /^Saved$/ }).waitFor();
+            await tab.goto(editorUrl);
+            await tabEditor.waitFor();
+            assert.equal(await tabEditor.inputValue(), ownKept, `First account must save recovered draft (${limit})`);
+          } finally {
+            access[limit] = false;
+            await ownerCtx.close();
+          }
+        }
+      } finally {
+        access.readOnly = false;
+        access.closing = false;
+      }
+    }
   }
 });
