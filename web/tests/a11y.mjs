@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { assertFocused, downloadWithKeyboard, runEditorAudit, tabTo } from './a11y-site.mjs';
 
-await runEditorAudit(async ({ page, context, open, audit, signInAs, holdNextSave }) => {
+await runEditorAudit(async ({ page, context, open, audit, signInAs, access, holdNextSave }) => {
   const draft = '# Synthetic accessibility document';
   const editor = page.getByRole('textbox', { name: 'Document Markdown' });
   const status = page.getByRole('status', { includeHidden: true });
@@ -99,6 +99,7 @@ await runEditorAudit(async ({ page, context, open, audit, signInAs, holdNextSave
     await route.abort('failed');
   }, { times: 1 });
   const saved = status.filter({ hasText: /^Saved$/ });
+  const scriptsReady = target => target.waitForLoadState('networkidle');
   const retrySave = page.getByRole('button', { name: 'Retry save', exact: true });
   const conflictOn = target => target.getByRole('alert').filter({ hasText: 'A newer revision exists' });
   const stored = draft + '\n\nStored without a reply';
@@ -146,7 +147,6 @@ await runEditorAudit(async ({ page, context, open, audit, signInAs, holdNextSave
       await device.getByRole('status').filter({ hasText: /^Saved$/ }).waitFor();
     }
   };
-  const scriptsReady = target => target.waitForLoadState('networkidle');
   try {
     await device.goto(page.url());
     assert.equal(await deviceEditor.inputValue(), longer);
@@ -271,6 +271,53 @@ await runEditorAudit(async ({ page, context, open, audit, signInAs, holdNextSave
   }
   await open();
   assert.equal(await editor.inputValue(), draft + '\n\nConfirmed edit');
+
+  // A maintenance window or a requested account closure makes the editor read-only for a while. A hosted site has no switch for it.
+  const keepDraft = page.getByRole('alert').filter({ hasText: 'Copy your draft to keep your changes.' });
+  const interrupted = page.getByRole('alert').filter({ hasText: 'Your previous save was interrupted.' });
+  const home = page.getByRole('banner').getByRole('link');
+  for (const limit of access ? ['readOnly', 'closing'] : []) {
+    const refused = 'Refused by ' + limit;
+    await scriptsReady(page);
+    await editor.fill(refused);
+    access[limit] = true;
+    await save.click();
+    await keepDraft.waitFor();
+    for (const revisit of [() => home.click(), () => page.reload(), () => page.reload()]) {
+      await revisit();
+      await keepDraft.filter({ hasText: 'You cannot save right now.' }).waitFor();
+      assert.equal(await editor.inputValue(), refused);
+      assert.equal(await editor.isEditable(), false);
+    }
+    await audit('Draft kept by ' + limit);
+    access[limit] = false;
+    await page.reload();
+    await interrupted.waitFor();
+    assert.equal(await editor.inputValue(), refused);
+    await retrySave.click();
+    await saved.waitFor();
+
+    // Text that was never sent survives a link inside the app and a reload in the same way.
+    const unsent = 'Never sent before ' + limit;
+    await scriptsReady(page);
+    await editor.fill(unsent);
+    access[limit] = true;
+    await home.click();
+    await keepDraft.waitFor();
+    await page.reload();
+    await keepDraft.waitFor();
+    assert.equal(await editor.inputValue(), unsent);
+    access[limit] = false;
+    await scriptsReady(page);
+    await home.click();
+    await status.filter({ hasText: /^Unsaved changes$/ }).waitFor();
+    assert.equal(await editor.inputValue(), unsent);
+    await save.click();
+    await saved.waitFor();
+    await page.reload();
+    await saved.waitFor();
+    assert.equal(await editor.inputValue(), unsent);
+  }
 
   // Text typed under one account must not return on Back after another account signs in,
   // while the same account pressing Back still gets its own draft back.
