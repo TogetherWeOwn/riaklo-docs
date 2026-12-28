@@ -1,6 +1,6 @@
 import { error, fail, isHttpError, redirect } from '@sveltejs/kit';
 import { maxDocumentBytes, readEditorForm, readImportForm } from '#lib/server/form.ts';
-import { documentMember, draftScope } from '#lib/server/account.ts';
+import { accountKey, documentMember, draftScope } from '#lib/server/account.ts';
 import { documentRequest, readDocument, type DocumentWrite } from '#lib/server/document.ts';
 import { failRequest, preview } from '#lib/server/platform.ts';
 import { readOnly, readOnlyMessage } from '#lib/server/release-controls.ts';
@@ -47,6 +47,7 @@ export const load: PageServerLoad = async (event) => {
     deletion: member ? event.url.searchParams.get('deletion') : null,
     canEdit,
     draftScope: member ? await draftScope(event) : undefined,
+    account: member ? await accountKey(member.subject) : undefined,
     canExport: member?.canExport ?? false,
     document
   };
@@ -58,6 +59,13 @@ function isUuid(value: unknown): value is string {
 
 function validRevision(revision: string) {
   return revision === '' || isUuid(revision);
+}
+
+const otherAccount = 'A different account is signed in now.';
+
+// Tabs share one session, so another tab can sign in to a different account while a page stays open.
+async function openedByOther(subject: string, account: unknown) {
+  return !!account && account !== await accountKey(subject);
 }
 
 async function submit(event: RequestEvent, subject: string, draft: DocumentWrite, checkedAt: number) {
@@ -103,6 +111,7 @@ export const actions: Actions = {
     if (!member.canEdit) failRequest(event, 403, 'You cannot import into this document.');
     if (readOnly(event)) failRequest(event, 423, readOnlyMessage);
     const file = await readImportForm(event);
+    if (await openedByOther(member.subject, file.account)) failRequest(event, 403, otherAccount);
     if (!validRevision(file.revision)) failRequest(event, 400, 'Reopen the saved document before importing.');
     const status = (await submit(event, member.subject, file, checkedAt))?.status;
     if (status === 404) failRequest(event, 403, 'You do not have access to this document.');
@@ -118,7 +127,8 @@ export const actions: Actions = {
     if (!preview(event)) failRequest(event, 404, 'Page unavailable.');
     const member = await documentMember(event);
     const form = await readEditorForm(event);
-    const body = (form.get('body') ?? '').replaceAll('\r\n', '\n');
+    const account = form.get('account');
+    const body = ((account ? form.get(`body-${account}`) : null) ?? form.get('body') ?? '').replaceAll('\r\n', '\n');
     // Empty when a browser put typed text back on a page that had opened a newer revision.
     const revision = form.get('revision') ?? '';
     const id = form.get('save') ?? '';
@@ -127,10 +137,12 @@ export const actions: Actions = {
       body, revision, sent, requestId: event.locals.requestId, retrySave: false, unavailable: false,
       deniedSave: undefined as typeof event.locals.deniedSave
     };
-    if (!member?.canEdit) {
-      event.locals.deniedSave = { signedIn: !!member, canExport: member?.canExport ?? false };
+    const switched = !!member && await openedByOther(member.subject, account);
+    if (!member?.canEdit || switched) {
+      event.locals.deniedSave = { signedIn: !!member, canExport: !switched && (member?.canExport ?? false) };
       const denied = { ...draft, deniedSave: event.locals.deniedSave };
       if (!member) return fail(401, { ...denied, message: 'Sign in again before saving. Copy your draft first.' });
+      if (switched) return fail(403, { ...denied, message: `${otherAccount} Copy your draft, then sign in to the account you wrote it in.` });
       return fail(403, { ...denied, message: 'You cannot save this document. Copy your draft to keep your changes.' });
     }
     if (readOnly(event)) return fail(423, { ...draft, message: `${readOnlyMessage} Copy your draft to keep your changes.` });

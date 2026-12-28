@@ -700,6 +700,54 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     await call(`/?/delete&document=${named.id}`, member, 303, { revision: named.revision, confirm: 'yes' });
     await verifyEmpty();
 
+    // Another tab can sign in to a different account while a page stays open. Its first save names no document yet.
+    members.set('writer', { apps: ['docs'], export_apps: ['docs'] });
+    members.set('housemate', { apps: ['docs'], export_apps: ['docs'] });
+    const housemate = await cookie('housemate');
+    const fieldName = html => html.match(/<textarea[^>]*name="([^"]+)"/)?.[1];
+    const hiddenInputs = html => [...html.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)"/g)].map(match => match.slice(1));
+    const openPage = (await call('/', await cookie('writer'), 200)).text;
+    const secondWriterPage = (await call('/', await cookie('writer'), 200)).text;
+    const housematePage = (await call('/', housemate, 200)).text;
+    const housemateReadOnlyPage = (await call('/', housemate, 200, undefined, readOnlyOrigin)).text;
+    const hidden = hiddenInputs(openPage);
+    const writerAccount = Object.fromEntries(hidden).account;
+    const housemateAccount = Object.fromEntries(hiddenInputs(housematePage)).account;
+    const writerBodyField = fieldName(openPage);
+    assert.equal(writerBodyField, `body-${writerAccount}`, 'Editor textarea name carries the signed-in account key');
+    assert.equal(fieldName(secondWriterPage), writerBodyField, 'Same account keeps the same textarea name across sign-ins');
+    assert.equal(fieldName(housematePage), `body-${housemateAccount}`, 'Second account gets its own textarea name');
+    assert.notEqual(fieldName(housematePage), writerBodyField, 'Different accounts must not share a textarea name');
+    assert.equal(fieldName(housemateReadOnlyPage), `body-${housemateAccount}`, 'Read-only editor keeps the account-scoped textarea name');
+    const draftText = 'Written by the first account';
+    const written = { ...Object.fromEntries(hidden), revision: '', [writerBodyField]: draftText };
+    const refused = await call('/?/save', housemate, 403, written);
+    assert.match(refused.text, /A different account is signed in now\. Copy your draft/);
+    assert.ok(refused.text.includes(draftText), 'The refused page keeps the draft');
+    const imported = upload('notes.md', 'Imported by the first account', '');
+    for (const [name, value] of hidden) imported.set(name, value);
+    await call('/?/import', housemate, 403, imported);
+    await call('/export?format=md', housemate, 404);
+    await call('/?/save', await cookie('writer'), 303, written);
+    assert.equal((await call('/export?format=md', await cookie('writer'), 200)).text, draftText,
+      'The same account can save after it signs in again');
+    const writerReload = (await call('/', await cookie('writer'), 200)).text;
+    const writerRevision = writerReload.match(/<option value="([a-f\d-]+)" selected/)?.[1];
+    assert.ok(writerRevision, 'Writer saved document exposes a revision');
+    await call('/?/save', housemate, 403, { ...Object.fromEntries(hidden), revision: '', body: draftText });
+    await call('/?/save', await cookie('writer'), 303, {
+      ...Object.fromEntries(hidden), save: randomUUID(), revision: writerRevision, [writerBodyField]: '', body: 'Should not override empty scoped text'
+    });
+    assert.equal((await call('/export?format=md', await cookie('writer'), 200)).text, '',
+      'An empty scoped textarea value must not fall through to legacy body');
+    const writerEmptyReload = (await call('/', await cookie('writer'), 200)).text;
+    const writerEmptyRevision = writerEmptyReload.match(/<option value="([a-f\d-]+)" selected/)?.[1];
+    await call('/?/save', await cookie('writer'), 303, {
+      ...Object.fromEntries(hidden), save: randomUUID(), revision: writerEmptyRevision, body: 'Legacy body fallback'
+    });
+    assert.equal((await call('/export?format=md', await cookie('writer'), 200)).text, 'Legacy body fallback',
+      'Legacy pages without the scoped field name still save');
+
     await call('/?/save', member, 303, { body: 'Delete with in-flight save', revision: '' });
     const active = await db.prepare('SELECT id, revision FROM documents WHERE owner = ?').bind(ownerKey).first();
     const started = Promise.withResolvers();

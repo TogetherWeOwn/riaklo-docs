@@ -130,8 +130,17 @@ async function coreGet(event: RequestEvent, path: string, token: string) {
 export async function draftScope(event: RequestEvent) {
   const cookie = event.cookies.get(sessionCookie);
   if (!cookie) return;
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(cookie));
+  return fingerprint(cookie);
+}
+
+async function fingerprint(text: string) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
   return base64url.encode(new Uint8Array(digest));
+}
+
+// Names the account a page was opened with. Unlike the draft scope, it stays the same after a new sign-in.
+export function accountKey(subject: string) {
+  return fingerprint(subject);
 }
 
 export async function documentMember(event: RequestEvent) {

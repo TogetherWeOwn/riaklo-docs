@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { assertFocused, downloadWithKeyboard, runEditorAudit, tabTo } from './a11y-site.mjs';
 
-await runEditorAudit(async ({ page, context, open, audit, access, holdNextSave }) => {
+await runEditorAudit(async ({ page, context, open, audit, signInAs, access, holdNextSave }) => {
   const draft = '# Synthetic accessibility document';
   const editor = page.getByRole('textbox', { name: 'Document Markdown' });
   const status = page.getByRole('status', { includeHidden: true });
@@ -111,6 +111,24 @@ await runEditorAudit(async ({ page, context, open, audit, access, holdNextSave }
   await editor.fill(longer);
   await retrySave.click();
   await saved.waitFor();
+
+  // The link to the saved document cannot load it while the connection is down. The text must still be there afterwards.
+  const reopenLink = page.getByRole('link', { name: 'Reopen saved document' });
+  const offline = longer + '\n\nWritten offline';
+  await context.setOffline(true);
+  await editor.fill(offline);
+  await save.click();
+  await failure.waitFor();
+  await editor.fill(offline + '\n\nAnd after the failed save');
+  await Promise.all([page.waitForEvent('requestfailed'), reopenLink.click()]);
+  await context.setOffline(false);
+  await open();
+  await page.getByRole('alert').filter({ hasText: 'Your previous save was interrupted.' }).waitFor();
+  assert.equal(await editor.inputValue(), offline + '\n\nAnd after the failed save');
+  await reopenLink.click();
+  await saved.waitFor();
+  await page.waitForLoadState('networkidle');
+  assert.equal(await editor.inputValue(), longer);
 
   const other = await context.newPage();
   const native = await context.browser().newContext({
@@ -335,5 +353,241 @@ await runEditorAudit(async ({ page, context, open, audit, access, holdNextSave }
     await page.reload();
     await saved.waitFor();
     assert.equal(await editor.inputValue(), orphan);
+  }
+
+  // Text typed under one account must not return on Back after another account signs in,
+  // while the same account pressing Back still gets its own draft back.
+  if (signInAs) {
+    const editorUrl = new URL('/', page.url()).href;
+    const awayUrl = new URL('/support/export', page.url()).href;
+    const leaks = [];
+    const waitSettled = async target => {
+      await target.getByRole('status', { includeHidden: true }).filter({ hasText: /^Saved$/ })
+        .or(target.getByRole('alert').filter({ hasText: /\S/ })).waitFor();
+    };
+    const submitEditor = async (target, buttonName, javaScriptEnabled) => {
+      const button = target.getByRole('button', { name: buttonName, exact: true });
+      if (javaScriptEnabled) {
+        await Promise.all([
+          target.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).search.startsWith('?/save')),
+          button.click()
+        ]);
+      } else {
+        await Promise.all([target.waitForEvent('load'), button.click()]);
+      }
+      await waitSettled(target);
+    };
+    const openContext = async javaScriptEnabled => {
+      const ctx = await context.browser().newContext({ javaScriptEnabled, ignoreHTTPSErrors: true });
+      await ctx.route('https://static.cloudflareinsights.com/**', route => route.abort());
+      return ctx;
+    };
+    for (const javaScriptEnabled of [true, false]) {
+      const mode = javaScriptEnabled ? 'js' : 'nojs';
+      const firstEmptyCtx = await openContext(javaScriptEnabled);
+      try {
+        const tab = await firstEmptyCtx.newPage();
+        tab.setDefaultTimeout(10_000);
+        const tabEditor = tab.getByRole('textbox', { name: 'Document Markdown' });
+        const firstSecret = `First account secret (${mode})`;
+        await signInAs(firstEmptyCtx, `first-${mode}`);
+        await tab.goto(editorUrl);
+        if (javaScriptEnabled) await scriptsReady(tab);
+        await tabEditor.fill(firstSecret);
+        await tab.goto(awayUrl);
+        await signInAs(firstEmptyCtx, `second-${mode}`);
+        await tab.goBack();
+        await tabEditor.waitFor();
+        if (javaScriptEnabled) await scriptsReady(tab);
+        const seen = await tabEditor.inputValue();
+        await submitEditor(tab, 'Create document', javaScriptEnabled);
+        await tab.goto(editorUrl);
+        await tabEditor.waitFor();
+        const stored = await tabEditor.inputValue();
+        if (seen !== '' || stored !== '') leaks.push({ javaScriptEnabled, case: 'empty-second', seen, stored });
+      } finally {
+        await firstEmptyCtx.close();
+      }
+
+      const existingCtx = await openContext(javaScriptEnabled);
+      try {
+        const secondOwn = 'Second account own text';
+        const secondId = `second-existing-${mode}`;
+        const seedPage = await existingCtx.newPage();
+        seedPage.setDefaultTimeout(10_000);
+        await signInAs(existingCtx, secondId);
+        await seedPage.goto(editorUrl);
+        if (javaScriptEnabled) await scriptsReady(seedPage);
+        await seedPage.getByRole('textbox', { name: 'Document Markdown' }).fill(secondOwn);
+        await submitEditor(seedPage, 'Create document', javaScriptEnabled);
+        await seedPage.getByRole('status', { includeHidden: true }).filter({ hasText: /^Saved$/ }).waitFor();
+        await seedPage.close();
+
+        const tab = await existingCtx.newPage();
+        tab.setDefaultTimeout(10_000);
+        const tabEditor = tab.getByRole('textbox', { name: 'Document Markdown' });
+        await signInAs(existingCtx, `first-existing-${mode}`);
+        await tab.goto(editorUrl);
+        if (javaScriptEnabled) await scriptsReady(tab);
+        await tabEditor.fill(`First account secret over existing (${mode})`);
+        await tab.goto(awayUrl);
+        await signInAs(existingCtx, secondId);
+        await tab.goBack();
+        await tabEditor.waitFor();
+        if (javaScriptEnabled) await scriptsReady(tab);
+        const seen = await tabEditor.inputValue();
+        await submitEditor(tab, 'Save changes', javaScriptEnabled);
+        await tab.goto(editorUrl);
+        await tabEditor.waitFor();
+        const stored = await tabEditor.inputValue();
+        if (seen !== secondOwn || stored !== secondOwn) leaks.push({ javaScriptEnabled, case: 'existing-second', seen, stored });
+      } finally {
+        await existingCtx.close();
+      }
+
+      const sameCtx = await openContext(javaScriptEnabled);
+      try {
+        const ownDraft = `Own unsaved draft (${mode})`;
+        const tab = await sameCtx.newPage();
+        tab.setDefaultTimeout(10_000);
+        const ownEditor = tab.getByRole('textbox', { name: 'Document Markdown' });
+        await signInAs(sameCtx, `returning-${mode}`);
+        await tab.goto(editorUrl);
+        if (javaScriptEnabled) await scriptsReady(tab);
+        await ownEditor.fill(ownDraft);
+        await tab.goto(awayUrl);
+        await tab.goBack();
+        await ownEditor.waitFor();
+        if (javaScriptEnabled) {
+          await tab.getByRole('status', { includeHidden: true }).filter({ hasText: /^Unsaved changes$/ }).waitFor();
+          await scriptsReady(tab);
+        }
+        assert.equal(await ownEditor.inputValue(), ownDraft, `Same account Back must restore (${mode})`);
+        await submitEditor(tab, 'Create document', javaScriptEnabled);
+        await tab.getByRole('status', { includeHidden: true }).filter({ hasText: /^Saved$/ }).waitFor();
+        await tab.goto(editorUrl);
+        await ownEditor.waitFor();
+        assert.equal(await ownEditor.inputValue(), ownDraft, `Same account restored draft must save (${mode})`);
+      } finally {
+        await sameCtx.close();
+      }
+    }
+    assert.deepEqual(leaks, [], 'Second account must neither see nor store first account text');
+
+    // A draft kept during a read-only window or requested closure must not reach a second account,
+    // while the first account still gets its own draft back.
+    if (access) {
+      const keepDraftText = 'Copy your draft to keep your changes.';
+      const readOnlyNotice = 'You cannot save right now.';
+      const interruptedText = 'Your previous save was interrupted.';
+      try {
+        for (const limit of ['readOnly', 'closing']) {
+          // Second account presses Back while the limit is still active, then reloads after it lifts.
+          const activeCtx = await openContext(true);
+          try {
+            const tab = await activeCtx.newPage();
+            tab.setDefaultTimeout(10_000);
+            const tabEditor = tab.getByRole('textbox', { name: 'Document Markdown' });
+            const tabKeep = tab.getByRole('alert').filter({ hasText: keepDraftText });
+            await signInAs(activeCtx, `limit-first-active-${limit}`);
+            await tab.goto(editorUrl);
+            await scriptsReady(tab);
+            await tabEditor.fill(`Kept draft active (${limit})`);
+            access[limit] = true;
+            await submitEditor(tab, 'Create document', true);
+            await tabKeep.waitFor();
+            await tab.reload();
+            await tabKeep.filter({ hasText: readOnlyNotice }).waitFor();
+            assert.equal(await tabEditor.inputValue(), `Kept draft active (${limit})`);
+            await tab.goto(awayUrl);
+            await signInAs(activeCtx, `limit-second-active-${limit}`);
+            await tab.goBack();
+            await tabEditor.waitFor();
+            await scriptsReady(tab);
+            assert.equal(await tabEditor.inputValue(), '', `Second account must not see kept draft while ${limit} is active`);
+            assert.equal(await tabKeep.count(), 0, `Second account must not get first account alert while ${limit} is active`);
+            access[limit] = false;
+            await tab.reload();
+            await tabEditor.waitFor();
+            await scriptsReady(tab);
+            assert.equal(await tabEditor.inputValue(), '', `Second account must not see kept draft after ${limit} ends`);
+            await submitEditor(tab, 'Create document', true);
+            await tab.goto(editorUrl);
+            await tabEditor.waitFor();
+            assert.equal(await tabEditor.inputValue(), '', `Second account must not store kept draft (${limit})`);
+          } finally {
+            access[limit] = false;
+            await activeCtx.close();
+          }
+
+          // Limit lifts before the second account signs in and presses Back into an editable page.
+          const liftedCtx = await openContext(true);
+          try {
+            const tab = await liftedCtx.newPage();
+            tab.setDefaultTimeout(10_000);
+            const tabEditor = tab.getByRole('textbox', { name: 'Document Markdown' });
+            const tabKeep = tab.getByRole('alert').filter({ hasText: keepDraftText });
+            await signInAs(liftedCtx, `limit-first-lifted-${limit}`);
+            await tab.goto(editorUrl);
+            await scriptsReady(tab);
+            await tabEditor.fill(`Kept draft lifted (${limit})`);
+            access[limit] = true;
+            await submitEditor(tab, 'Create document', true);
+            await tabKeep.waitFor();
+            await tab.goto(awayUrl);
+            access[limit] = false;
+            await signInAs(liftedCtx, `limit-second-lifted-${limit}`);
+            await tab.goBack();
+            await tabEditor.waitFor();
+            await scriptsReady(tab);
+            assert.equal(await tabEditor.inputValue(), '', `Second account must not see kept draft after ${limit} lifts`);
+            await submitEditor(tab, 'Create document', true);
+            await tab.goto(editorUrl);
+            await tabEditor.waitFor();
+            assert.equal(await tabEditor.inputValue(), '', `Second account must not store kept draft after ${limit} lifts`);
+          } finally {
+            access[limit] = false;
+            await liftedCtx.close();
+          }
+
+          // First account pressing Back during the limit still gets its own draft back and can save once it lifts.
+          const ownerCtx = await openContext(true);
+          try {
+            const ownKept = `Own kept draft (${limit})`;
+            const tab = await ownerCtx.newPage();
+            tab.setDefaultTimeout(10_000);
+            const tabEditor = tab.getByRole('textbox', { name: 'Document Markdown' });
+            const tabKeep = tab.getByRole('alert').filter({ hasText: keepDraftText });
+            await signInAs(ownerCtx, `limit-owner-${limit}`);
+            await tab.goto(editorUrl);
+            await scriptsReady(tab);
+            await tabEditor.fill(ownKept);
+            access[limit] = true;
+            await submitEditor(tab, 'Create document', true);
+            await tabKeep.waitFor();
+            await tab.goto(awayUrl);
+            await tab.goBack();
+            await tabKeep.filter({ hasText: readOnlyNotice }).waitFor();
+            assert.equal(await tabEditor.inputValue(), ownKept, `First account must get kept draft back during ${limit}`);
+            assert.equal(await tabEditor.isEditable(), false);
+            access[limit] = false;
+            await tab.reload();
+            await tab.getByRole('alert').filter({ hasText: interruptedText }).waitFor();
+            assert.equal(await tabEditor.inputValue(), ownKept, `First account must keep draft after ${limit} lifts`);
+            await submitEditor(tab, 'Retry creating document', true);
+            await tab.getByRole('status', { includeHidden: true }).filter({ hasText: /^Saved$/ }).waitFor();
+            await tab.goto(editorUrl);
+            await tabEditor.waitFor();
+            assert.equal(await tabEditor.inputValue(), ownKept, `First account must save recovered draft (${limit})`);
+          } finally {
+            access[limit] = false;
+            await ownerCtx.close();
+          }
+        }
+      } finally {
+        access.readOnly = false;
+        access.closing = false;
+      }
+    }
   }
 });
