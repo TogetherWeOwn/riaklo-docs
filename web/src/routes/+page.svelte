@@ -33,7 +33,8 @@
   });
 
   afterNavigate(() => {
-    const pending = readPendingSave(canEdit ? data.draftScope : undefined);
+    // A page that answers a refused save already shows the text it was sent, which can be newer than the stored draft.
+    const pending = readPendingSave(canEdit || !form ? data.draftScope : undefined);
     if (!pending) return;
     sent = pending.sent ?? [];
     if (savedDocument?.body === pending.body) {
@@ -42,6 +43,12 @@
     }
     draft = { data, body: pending.body };
     recoveredRevision = pending.revision;
+    saveRequestError = undefined;
+    // The member may be able to edit again soon, so the stored draft stays until then.
+    if (!canEdit) {
+      saveRequestError = { retry: false, message: 'You cannot save right now. Copy your draft to keep your changes.' };
+      return;
+    }
     // Nothing was sent, so this is only typed text and the page holds it again.
     if (!sent.length) return forgetPendingSave();
     const retry = [pending.revision, ...sent].includes(savedDocument?.revision ?? '');

@@ -46,7 +46,7 @@ export const load: PageServerLoad = async (event) => {
     canDelete: canEdit && event.locals.env.DATA_LIFECYCLE_ENABLED === 'true',
     deletion: member ? event.url.searchParams.get('deletion') : null,
     canEdit,
-    draftScope: canEdit ? await draftScope(event) : undefined,
+    draftScope: member ? await draftScope(event) : undefined,
     account: canEdit ? await accountKey(member.subject) : undefined,
     canExport: member?.canExport ?? false,
     document
@@ -143,7 +143,7 @@ export const actions: Actions = {
       if (switched) return fail(403, { ...denied, message: `${otherAccount} Copy your draft, then sign in to the account you wrote it in.` });
       return fail(403, { ...denied, message: 'You cannot save this document. Copy your draft to keep your changes.' });
     }
-    if (readOnly(event)) return fail(423, { ...draft, message: readOnlyMessage });
+    if (readOnly(event)) return fail(423, { ...draft, message: `${readOnlyMessage} Copy your draft to keep your changes.` });
     if (new TextEncoder().encode(body).length > maxDocumentBytes) {
       return fail(413, { ...draft, message: 'The document is over 1 MB. Shorten it and try again.' });
     }
