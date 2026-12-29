@@ -168,10 +168,8 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
     for (const lost of ['reply to a first save', 'reply to a later save', 'save, then undone']) {
       for (const [elsewhere, expected] of [['nothing', older], ['an edit', 'Other device'], ['a deletion', '']]) {
         await scenario(`typing after a reload settled a lost ${lost}, with ${elsewhere} elsewhere`, async site => {
-          if (!lost.includes('first')) {
-            await site.createDocument();
-            await site.editor.fill(older);
-          }
+          if (!lost.includes('first')) await site.createDocument();
+          await site.editor.fill(older);
           if (lost.includes('undone')) {
             await site.button('Save changes').click();
             await site.saved();
