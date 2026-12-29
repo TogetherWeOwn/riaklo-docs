@@ -18,9 +18,13 @@ interface PendingSave extends SaveAttempt {
   body: string;
 }
 
-export function forgetPendingSave() {
+function stored() {
+  return sessionStorage.getItem(key) ?? 'null';
+}
+
+export function forgetPendingSave(expected?: string) {
   try {
-    sessionStorage.removeItem(key);
+    if (!expected || stored() === expected) sessionStorage.removeItem(key);
   } catch {
     // Browsers can disable storage. The open editor still keeps the draft.
   }
@@ -29,15 +33,25 @@ export function forgetPendingSave() {
 export function rememberPendingSave(scope: string | undefined, draft: PendingSave) {
   if (!scope) return;
   try {
-    sessionStorage.setItem(key, JSON.stringify({ ...draft, scope, expires: Date.now() + lifetime }));
+    const value = JSON.stringify({ ...draft, scope, expires: Date.now() + lifetime });
+    try {
+      sessionStorage.setItem(key, value);
+      return value;
+    } catch {
+      // When the retry doesn't fit, it still supersedes the last stored attempt in this sign-in
+      // if confirmed. Keep that exact copy until then, just as when the write succeeded.
+      const previous = stored();
+      const pending = JSON.parse(previous);
+      if (pending?.scope === scope && draft.sent.includes(pending.sent.at(-1))) return previous;
+    }
   } catch {
-    // A denied or full store does not block the save, and keeps the copy it already has.
+    // An unreadable store does not block the save.
   }
 }
 
 export function readPendingSave(scope: string | undefined): PendingSave | undefined {
   try {
-    const value = JSON.parse(sessionStorage.getItem(key) ?? 'null');
+    const value = JSON.parse(stored());
     if (scope && value?.scope === scope && value.expires > Date.now()
       && typeof value.revision === 'string' && typeof value.body === 'string'
       && Array.isArray(value.sent)) {
