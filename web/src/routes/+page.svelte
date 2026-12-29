@@ -37,10 +37,10 @@
     return rememberPendingSave(form?.scope ?? data.draftScope, { revision, target, sent, unavailable, body });
   }
 
-  // Links inside the app replace the editor. Sent drafts are already stored and kept up to date on input.
-  // Rewriting one here would change its expiry while its reply is still on the way.
+  // A link replaces the editor. While saving, the editor is read-only and its exact draft is already
+  // stored. Refreshing its expiry here would keep the reply from recognizing it.
   beforeNavigate(({ willUnload }) => {
-    if (edited && !sent.length && !willUnload) remember();
+    if (edited && !saving && !willUnload) remember();
   });
 
   afterNavigate(() => {
@@ -110,34 +110,38 @@
       if (head && pending) forgetPendingSave(pending);
       // A later page owns its own editor, including any save in progress.
       if (!editor || data !== submittedData) return;
-      saving = false;
-      if (result.type === 'error') {
-        const requestId = result.error?.requestId;
-        const retry = result.status === undefined ? !requestId : result.status >= 500;
-        saveRequestError = {
-          requestId,
-          retrySave: retry,
-          message: retry ? 'The save could not be confirmed. Try again or reopen the saved document.'
-            : result.error?.message ?? 'The save request was rejected.'
-        };
-        return;
+      try {
+        if (result.type === 'error') {
+          const requestId = result.error?.requestId;
+          const retry = result.status === undefined ? !requestId : result.status >= 500;
+          saveRequestError = {
+            requestId,
+            retrySave: retry,
+            message: retry ? 'The save could not be confirmed. Try again or reopen the saved document.'
+              : result.error?.message ?? 'The save request was rejected.'
+          };
+          return;
+        }
+        if (head) {
+          confirmed = { data, document: { ...head, body } };
+          draft = undefined;
+          attempt = undefined;
+        }
+        const focused = document.activeElement;
+        await update({ refreshAll: false, reset: false, navigate: false });
+        if (!editor || data !== submittedData) return;
+        // The answer now says what the save was aimed at and why it was refused.
+        if (result.type === 'failure') {
+          attempt = undefined;
+          remember();
+        }
+        if (result.type === 'success' && focused instanceof HTMLElement && focused.isConnected
+          && document.activeElement === document.body) focused.focus({ preventScroll: true });
+        // The save button is gone, and copying the text comes next.
+        if (unavailable) editor?.focus({ preventScroll: true });
+      } finally {
+        if (data === submittedData) saving = false;
       }
-      if (head) {
-        confirmed = { data, document: { ...head, body } };
-        draft = undefined;
-        attempt = undefined;
-      }
-      const focused = document.activeElement;
-      await update({ refreshAll: false, reset: false, navigate: false });
-      // The answer now says what the save was aimed at and why it was refused.
-      if (result.type === 'failure') {
-        attempt = undefined;
-        remember();
-      }
-      if (result.type === 'success' && focused instanceof HTMLElement && focused.isConnected
-        && document.activeElement === document.body) focused.focus({ preventScroll: true });
-      // The save button is gone, and copying the text comes next.
-      if (unavailable) editor?.focus({ preventScroll: true });
     };
   };
   const exportLink = $derived(savedDocument ? `&document=${savedDocument.id}` : '');
