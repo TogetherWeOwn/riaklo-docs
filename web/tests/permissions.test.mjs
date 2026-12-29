@@ -160,6 +160,11 @@ test('document permission matrix on built Workers with D1 and fake body storage'
           const url = new URL(request.url);
           assert.equal(url.origin, storageOrigin);
           storageRequests += 1;
+          // Workers adds cache-control to no-store requests, and Kofra refuses a header the client did not sign.
+          const signed = request.headers.get('authorization')?.match(/SignedHeaders=([^,]+)/)?.[1].split(';') ?? [];
+          if (request.headers.has('cache-control') && !signed.includes('cache-control')) {
+            return new Response(null, { status: 403 });
+          }
           if (request.method === 'PUT') {
             await beforePut?.();
             documents.set(url.pathname, await request.text());
@@ -324,12 +329,34 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     documents.set(headObject, draft.body);
     await call('/?/save', other, 303, { body: 'Other owned document' });
 
+    // Another account can sign in while the owner's page stays open. Nothing on the refused page may store the text there.
+    members.set('newcomer', { apps: ['docs'], export_apps: ['docs'] });
+    const newcomer = await cookie('newcomer');
+    for (const revision of [headRevision, '']) {
+      const refused = await call(save, newcomer, 403, { body: 'Typed by the owner', revision });
+      assert.match(refused.text, /<textarea[^>]* readonly[^>]*>\s*Typed by the owner<\/textarea>/);
+      assert.doesNotMatch(refused.text, /<button[^>]*>(?:Create|Save|Retry|Import|Delete)/);
+      const kept = refused.text.match(/<option value="([^"]*)" selected/)[1];
+      assert.equal(kept, revision);
+      if (kept) await call('/?/save', newcomer, 403, { body: 'Typed by the owner', revision: kept });
+      await call(save, newcomer, 403, { body: 'Typed by the owner', revision: kept });
+    }
+    await call('/export?format=md', newcomer, 404);
+    members.delete('newcomer');
+
     const beforeDenials = storageRequests;
     const absent = randomUUID();
+    // Every editor page names its next save with a random ID.
+    const comparable = text => text.replaceAll(text.match(/name="save" value="([^"]+)"/)?.[1] ?? 'none', 'SAVE_ID');
     for (const [path, form] of [[document], [save, { ...draft, body: 'foreign edit' }], ...downloads.map(path => [path])]) {
       const crossMember = await call(path, other, 403, form);
       const nonexistent = await call(path.replace(id, absent), other, 403, form);
-      assert.equal(crossMember.text, nonexistent.text, 'Foreign and missing IDs must look alike');
+      assert.equal(comparable(crossMember.text), comparable(nonexistent.text), 'Foreign and missing IDs must look alike');
+      if (path === save) {
+        assert.ok(crossMember.text.includes('foreign edit</textarea>'), 'The refused page keeps the draft');
+        assert.match(crossMember.text, /This document is no longer available\. Copy your draft/);
+        assert.ok(!crossMember.text.includes('Other owned document'));
+      }
       await call(path, null, 401, form);
       await call(path, revoked, 401, form);
       await call(path, unentitled, 403, form);
@@ -772,9 +799,22 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     } finally {
       beforePut = undefined;
       finishPut.resolve();
-      await saving;
     }
+    assert.match((await saving).text, /In-flight save<\/textarea>/, 'A save overtaken by the deletion keeps its draft');
     await tick();
+    await verifyEmpty();
+
+    const afterDeletion = await call(`/?/save&document=${named.id}`, member, 403, { body: 'Typed after the deletion', revision: named.revision });
+    assert.match(afterDeletion.text, /Typed after the deletion<\/textarea>/);
+    assert.match((await call('/?/save', member, 403, { body: 'Older page', revision: named.revision })).text, /This document is no longer available/);
+    await verifyEmpty();
+    await call('/?/save', member, 303, { body: 'Typed after the deletion', revision: '' });
+    const again = await savedHead();
+    const replaced = await call(`/?/save&document=${named.id}`, member, 403, { body: 'Typed for the deleted one', revision: named.revision });
+    assert.match(replaced.text, /This document is no longer available/);
+    await call('/?/save', member, 409, { body: 'Typed for the deleted one', revision: '' });
+    assert.equal((await call('/export?format=md', member, 200)).text, 'Typed after the deletion', 'A newer document is not overwritten');
+    await call(`/?/delete&document=${again.id}`, member, 303, { revision: again.revision, confirm: 'yes' });
     await verifyEmpty();
 
     await call('/?/save', member, 303, { body: 'New closure data', revision: '' });
