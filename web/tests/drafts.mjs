@@ -36,6 +36,21 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
           await ready();
         },
         saved: () => page.getByRole('status').filter({ hasText: /^Saved$/ }).waitFor(),
+        unsaved: () => page.getByRole('status').filter({ hasText: /^Unsaved changes$/ }).waitFor(),
+        async saveElsewhere(text) {
+          const device = await browser.newContext({ ignoreHTTPSErrors, javaScriptEnabled: false });
+          try {
+            await signInAs(device, member);
+            const other = await device.newPage();
+            await other.goto(origin);
+            await other.getByRole('textbox', { name: 'Document Markdown' }).fill(text);
+            await other.getByRole('button', { name: 'Save changes', exact: true }).click();
+            await other.getByRole('status').filter({ hasText: /^Saved$/ }).waitFor();
+            assert.equal(await other.getByRole('textbox', { name: 'Document Markdown' }).inputValue(), text);
+          } finally {
+            await device.close();
+          }
+        },
         async createDocument() {
           await editor.fill('First version');
           await button('Create document').click();
@@ -147,6 +162,46 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
         assert.equal(await site.editor.inputValue(), newer);
         assert.equal(await access.countDocuments(), 1);
       });
+    }
+
+    // A reload can show that the save arrived after all. What the member types next was never sent, so it is an ordinary edit.
+    for (const lost of ['reply to a first save', 'reply to a later save', 'save, then undone']) {
+      for (const [elsewhere, expected] of [['nothing', older], ['an edit', 'Other device'], ['a deletion', '']]) {
+        await scenario(`typing after a reload settled a lost ${lost}, with ${elsewhere} elsewhere`, async site => {
+          if (!lost.includes('first')) {
+            await site.createDocument();
+            await site.editor.fill(older);
+          }
+          if (lost.includes('undone')) {
+            await site.button('Save changes').click();
+            await site.saved();
+            await site.editor.fill('Undone');
+            await site.dropSave();
+          } else await site.dropReply();
+          await site.button(lost.includes('first') ? 'Create document' : 'Save changes').click();
+          await site.says('The save could not be confirmed.');
+          if (lost.includes('undone')) await site.editor.fill(older);
+          await site.page.reload();
+          await site.saved();
+          await site.ready();
+          await site.editor.fill(newer);
+          await site.unsaved();
+          await site.throughHelpAndBack();
+          await site.unsaved();
+          assert.equal(await site.editor.inputValue(), newer);
+          if (elsewhere === 'an edit') await site.saveElsewhere(expected);
+          if (elsewhere === 'a deletion') await access.deleteDocument();
+          await site.page.reload();
+          await site.ready();
+          assert.equal(await site.editor.inputValue(), expected);
+          assert.equal((await site.page.getByRole('alert').textContent()).trim(), '');
+          await site.editor.fill(newer);
+          await site.button(expected ? 'Save changes' : 'Create document').click();
+          await site.saved();
+          await site.open();
+          assert.equal(await site.editor.inputValue(), newer);
+        });
+      }
     }
 
     await scenario('a refusal after the member signed in again', async site => {

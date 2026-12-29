@@ -60,7 +60,8 @@
     const pending = readPendingSave(data.draftScope);
     if (!pending) return;
     if (savedDocument?.body === pending.body) {
-      attempt = { revision: savedDocument.revision, sent: pending.sent };
+      // The save is confirmed, as if its reply had arrived. Text typed from here on is an ordinary edit.
+      confirmed = { data, document: savedDocument };
       forgetPendingSave();
       return;
     }
