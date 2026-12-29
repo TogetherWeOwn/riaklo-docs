@@ -31,7 +31,6 @@
   const target = $derived(current.target || savedDocument?.id || '');
   const firstSave = $derived(!target && !revision);
   const saveError = $derived(saveRequestError ?? (form?.message ? form : undefined));
-  const saveStatus = $derived(saving ? 'Saving…' : saveError ? '' : edited ? 'Unsaved changes' : savedDocument ? 'Saved' : '');
 
   function remember(body = draftBody) {
     return rememberPendingSave(form?.scope ?? data.draftScope, { revision, target, sent, unavailable, body });
@@ -184,11 +183,10 @@
           {#if savedDocument}<option value={savedDocument.revision}></option>{/if}
         </select>
       {/key}
-      <p class="feedback" role="status">{saveStatus}</p>
+      <p class="feedback" role="status">{saving ? 'Saving…' : saveError ? '' : edited ? 'Unsaved changes' : savedDocument ? 'Saved' : ''}</p>
       <p class="feedback" role="alert">
         {#if saveError}
-          {firstSave && !unavailable ? 'Create document failed.' : 'Save failed.'} {saveError.message}
-          {saveError.requestId ? 'Request ID' : 'Editor request ID'} <code>{saveError.requestId ?? data.requestId}</code>
+          {firstSave && !unavailable ? 'Create document failed.' : 'Save failed.'} {saveError.message} {saveError.requestId ? 'Request ID' : 'Editor request ID'} <code>{saveError.requestId ?? data.requestId}</code>
         {/if}
       </p>
       <div class="actions">
