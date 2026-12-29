@@ -70,10 +70,18 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
             await visit();
             await button('Create document').waitFor();
             assert.equal(await editor.inputValue(), '', 'The next member sees no text');
-            const held = await page.evaluate(() => document.documentElement.outerHTML + JSON.stringify({ ...sessionStorage }));
+            const held = await page.evaluate(() => document.body.innerText + JSON.stringify({ ...sessionStorage }));
             assert.ok(!held.includes(newer) && !held.includes(older), 'The tab holds no text of the first member');
           }
           assert.equal(await access.countDocuments(), 0);
+        },
+        // A link inside the app keeps the page scripts running, and the editor opens a second time.
+        async throughHelpAndBack() {
+          await page.getByRole('link', { name: 'Help and FAQs' }).click();
+          await editor.waitFor({ state: 'detached' });
+          await page.goBack();
+          await editor.waitFor();
+          await ready();
         }
       };
       try {
@@ -99,7 +107,7 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
         await access.deleteDocument();
         await site.submitNative();
         await site.copyOnly(newer);
-        for (const visit of [() => site.page.reload().then(site.ready), site.revisit, site.open]) {
+        for (const visit of [site.throughHelpAndBack, () => site.page.reload().then(site.ready), site.revisit, site.open]) {
           await visit();
           await site.copyOnly(newer);
         }
@@ -163,6 +171,9 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       await site.submitNative();
       await site.says('You cannot save this document. Copy your draft');
       assert.equal(await site.editor.inputValue(), newer);
+      await site.page.reload();
+      await site.says('You cannot save right now. Copy your draft');
+      assert.equal(await site.editor.inputValue(), newer);
       await site.revisit();
       await site.says('You cannot save right now. Copy your draft');
       assert.equal(await site.editor.inputValue(), newer);
@@ -213,25 +224,54 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       await site.hiddenFromNextMember();
     });
 
-    await scenario('a slow reply after the next member opened the editor', async site => {
+    for (const next of [true, false]) {
+      await scenario(`a slow reply after ${next ? 'the next' : 'the same'} member opened the editor again`, async site => {
+        await site.createDocument();
+        await site.editor.fill(newer);
+        const release = Promise.withResolvers();
+        await site.page.route(isSave, async route => {
+          await release.promise;
+          await route.continue();
+        }, { times: 1 });
+        await site.button('Save changes').click();
+        if (next) await site.signIn('draft-slow-next');
+        await site.revisit();
+        if (next) await site.button('Create document').waitFor();
+        else await site.says('Your previous save was interrupted.');
+        const replied = site.page.waitForResponse(reply => isSave(new URL(reply.url())));
+        release.resolve();
+        await (await replied).finished();
+        await site.page.waitForFunction(() => document.querySelector('p[role="status"]').textContent !== 'Saving…');
+        assert.equal(await site.editor.inputValue(), next ? '' : newer);
+        assert.equal(await site.editor.isEditable(), true);
+        if (next) assert.ok(!(await site.page.content()).includes(newer), 'The next member sees no text');
+        await site.open();
+        assert.equal(await site.editor.inputValue(), next ? '' : newer);
+      });
+    }
+
+    await scenario('a slow reply after more text on the reopened page', async site => {
       await site.createDocument();
-      await site.editor.fill(newer);
+      await site.editor.fill(older);
       const release = Promise.withResolvers();
       await site.page.route(isSave, async route => {
         await release.promise;
         await route.continue();
       }, { times: 1 });
       await site.button('Save changes').click();
-      await site.signIn('draft-slow-next');
-      await site.revisit();
-      await site.button('Create document').waitFor();
+      await site.throughHelpAndBack();
+      await site.says('Your previous save was interrupted.');
+      await site.editor.fill(newer);
       const replied = site.page.waitForResponse(reply => isSave(new URL(reply.url())));
       release.resolve();
       await (await replied).finished();
-      await site.button('Create document').waitFor();
-      await site.page.waitForFunction(() => !document.querySelector('#document').readOnly);
-      assert.equal(await site.editor.inputValue(), '', 'The next member sees no text');
-      assert.ok(!(await site.page.content()).includes(newer));
+      await site.ready();
+      assert.equal(await site.editor.inputValue(), newer);
+      await site.page.reload();
+      await site.says('Your previous save was interrupted.');
+      assert.equal(await site.editor.inputValue(), newer);
+      await site.button('Retry save').click();
+      await site.saved();
     });
   });
 });

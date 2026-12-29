@@ -237,9 +237,13 @@ async fn route(req: Request, env: &Env) -> Result<Response> {
     if !matches!(
         req.path().as_str(),
         "/document" | "/versions" | "/admission"
-    ) || !enabled(env)
-    {
+    ) {
         return Response::error("Unavailable.", 404);
+    }
+    // A 404 says that the caller has no such document, so an outage needs its own status.
+    // Every document gets it, because nothing has been looked up yet.
+    if !enabled(env) {
+        return Response::error("Unavailable.", 503);
     }
     // This Worker has no public ingress. The web service binding sends the
     // subject after checking the core session and entitlement for every request.
