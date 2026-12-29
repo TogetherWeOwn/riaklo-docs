@@ -1,3 +1,9 @@
+<script module lang="ts">
+  // Only the browser submits. This counter spans editor visits in the same tab, so even two
+  // retries that couldn't replace the same stored copy have distinct owners.
+  let latestSubmission = 0;
+</script>
+
 <script lang="ts">
   import { enhance, type SubmitFunction } from '$app/forms';
   import { afterNavigate, beforeNavigate } from '$app/navigation';
@@ -9,46 +15,45 @@
   let confirmed = $state.raw<{ data: PageProps['data']; document: Document }>();
   const deniedSave = $derived(form?.deniedSave);
   const signedIn = $derived(deniedSave?.signedIn ?? data.signedIn);
-  let saveRequestError = $state.raw<{ message: string; requestId?: string; retry: boolean; recovered?: boolean }>();
+  let saveRequestError = $state.raw<{ message: string; requestId?: string; retrySave: boolean; recovered?: boolean }>();
   // The save this page sent or recovered. Without one, the page can itself be the answer to a refused save.
   let attempt = $state.raw<SaveAttempt>();
   const current = $derived<Partial<SaveAttempt>>(attempt ?? form ?? {});
   const unavailable = $derived(current.unavailable);
   const memberCanEdit = $derived(!deniedSave && data.canEdit);
   const canEdit = $derived(memberCanEdit && !unavailable);
-  const canExport = $derived(deniedSave?.canExport ?? data.canExport);
   const savedDocument = $derived(deniedSave || unavailable ? null : confirmed?.data === data ? confirmed.document : data.document);
   let draft = $state.raw<{ data: PageProps['data']; body: string }>();
   let editor = $state.raw<HTMLTextAreaElement>();
   let saving = $state(false);
   let saveId = $state.raw<string>(crypto.randomUUID());
   // Include the account key so the browser does not restore one account's typed text into another's page.
-  const bodyField = $derived(data.account ? `body-${data.account}` : 'body');
-  const importField = $derived(data.account ? `file-${data.account}` : 'file');
+  function field(name: string) {
+    return data.account ? `${name}-${data.account}` : name;
+  }
   const sent = $derived(current.sent ?? []);
   const draftBody = $derived(draft?.data === data ? draft.body : form?.body ?? savedDocument?.body ?? '');
   const edited = $derived(draftBody !== (savedDocument?.body ?? ''));
   const revision = $derived(current.revision ?? savedDocument?.revision ?? '');
   const target = $derived(current.target || savedDocument?.id || '');
   const firstSave = $derived(!target && !revision);
-  const saveError = $derived(saveRequestError?.message ?? form?.message);
-  const retrySave = $derived(saveRequestError?.retry ?? form?.retrySave);
-  const saveErrorId = $derived(saveRequestError ? saveRequestError.requestId ?? data.requestId : form?.requestId);
-  const saveStatus = $derived(saving ? 'Saving…' : saveError ? '' : edited ? 'Unsaved changes' : savedDocument ? 'Saved' : '');
+  const saveError = $derived(saveRequestError ?? (form?.message ? form : undefined));
 
   function remember(body = draftBody) {
-    rememberPendingSave(form?.scope ?? data.draftScope, { revision, target, sent, unavailable, body });
+    return rememberPendingSave(form?.scope ?? data.draftScope, { revision, target, sent, unavailable, body });
   }
 
-  // Links inside the app replace this page without a reload, so the browser cannot bring typed text back.
+  // A link replaces the editor. While saving, the editor is read-only and its exact draft is already
+  // stored. Refreshing its expiry here would keep the reply from recognizing it.
   beforeNavigate(({ willUnload }) => {
-    if (edited && !willUnload) remember();
+    if (edited && !saving && !willUnload) remember();
   });
 
   afterNavigate(() => {
     // These belong to the page before this one. The new page has its own saved document and revision.
     saveRequestError = undefined;
     attempt = undefined;
+    saving = false;
     // While the site is off, the page does not know whose draft it is. The draft waits.
     if (!data.enabled) return;
     // This page answers a refused save and shows the text it was sent, so a stored draft is older.
@@ -75,25 +80,25 @@
     const copy = 'Copy your draft to keep your changes.';
     if (gone) attempt = { ...pending, unavailable: true };
     saveRequestError = {
-      retry,
+      retrySave: retry,
       recovered: true,
       message: !memberCanEdit ? `You cannot save right now. ${copy}`
         : gone ? `This document is no longer available. ${copy}`
-        : retry ? 'Your previous save was interrupted. Retry to save your draft. Reopening the saved document discards it.'
-        : 'A newer revision exists. Copy your draft, then reopen the saved document and retry.'
+        : retry ? 'Your previous save was interrupted. Retry to save. Reopening discards your draft.'
+        : 'A newer revision exists. Copy your draft, then reopen and retry.'
     };
   });
 
   // The connection can still be down, so text without a confirmed save goes along to the reopened page.
   // That page compares it with the saved document. Its own link then discards it.
   function reopen() {
-    if (retrySave && !saveRequestError?.recovered) remember();
+    if (saveError?.retrySave && !saveRequestError?.recovered) remember();
     else forgetPendingSave();
   }
 
   const save: SubmitFunction = ({ formData, cancel }) => {
     if (saving || !canEdit) return cancel();
-    const body = String(formData.get(bodyField) ?? '').replaceAll('\r\n', '\n');
+    const body = String(formData.get(field('body')) ?? '').replaceAll('\r\n', '\n');
     const submittedData = data;
     formData.set('confirmation', 'inline');
     attempt = {
@@ -101,46 +106,48 @@
       target,
       sent: [...new Set([...formData.getAll('sent'), formData.get('save')].map(String))]
     };
-    remember(body);
+    const submission = ++latestSubmission;
+    const pending = remember(body);
     saveId = crypto.randomUUID();
     saveRequestError = undefined;
     saving = true;
     return async ({ result, update }) => {
+      // Only retire the exact entry held at submission, including the sign-in, save IDs and text.
+      const head = result.type === 'success' && result.data?.savedHead as Omit<Document, 'body'>;
+      if (head && pending && submission === latestSubmission) forgetPendingSave(pending);
+      // A later page owns its own editor, including any save in progress.
+      if (!editor || data !== submittedData) return;
       try {
-        // The member followed a link before this reply. The page that opened then has its own text, and maybe another
-        // member. It found the stored draft and what the save was aimed at.
-        if (!editor || data !== submittedData) return;
         if (result.type === 'error') {
           const requestId = result.error?.requestId;
           const retry = result.status === undefined ? !requestId : result.status >= 500;
           saveRequestError = {
             requestId,
-            retry,
-            message: retry ? 'The save could not be confirmed. Try again or reopen the saved document.'
+            retrySave: retry,
+            message: retry ? 'The save could not be confirmed. Retry or reopen.'
               : result.error?.message ?? 'The save request was rejected.'
           };
           return;
         }
-        if (result.type === 'success' && result.data?.savedHead) {
-          const { id, revision } = result.data.savedHead as Pick<Document, 'id' | 'revision'>;
-          confirmed = { data: submittedData, document: { id, revision, body } };
+        if (head) {
+          confirmed = { data, document: { ...head, body } };
           draft = undefined;
           attempt = undefined;
-          forgetPendingSave();
         }
         const focused = document.activeElement;
         await update({ refreshAll: false, reset: false, navigate: false });
+        if (!editor || data !== submittedData) return;
         // The answer now says what the save was aimed at and why it was refused.
         if (result.type === 'failure') {
           attempt = undefined;
           remember();
         }
-        if (result.type === 'success' && focused instanceof HTMLElement && focused.isConnected
+        if (head && focused instanceof HTMLElement && focused.isConnected
           && document.activeElement === document.body) focused.focus({ preventScroll: true });
         // The save button is gone, and copying the text comes next.
         if (unavailable) editor?.focus({ preventScroll: true });
       } finally {
-        saving = false;
+        if (data === submittedData) saving = false;
       }
     };
   };
@@ -166,7 +173,7 @@
     <form method="POST" action={target ? `/?/save&document=${target}` : '/?/save'} aria-labelledby="editor-heading" use:enhance={save}>
       <label for="document">Document Markdown</label>
       <!-- Until a save is confirmed, the stored copy follows the typed text, so it is never older than what the member saw. -->
-      <textarea bind:this={editor} id="document" name={bodyField} rows="16" spellcheck="true" readonly={!canEdit || saving}
+      <textarea bind:this={editor} id="document" name={field('body')} rows="16" spellcheck="true" readonly={!canEdit || saving}
         oninput={() => sent.length && remember(editor?.value)}
         bind:value={() => draftBody, (body) => draft = { data, body }}></textarea>
       <input type="hidden" name="save" value={saveId} />
@@ -184,13 +191,17 @@
           {#if savedDocument}<option value={savedDocument.revision}></option>{/if}
         </select>
       {/key}
-      <p class="feedback" role="status">{saveStatus}</p>
-      <p class="feedback" role="alert">{#if saveError}{firstSave && !unavailable ? 'Create document failed.' : 'Save failed.'} {saveError} {saveRequestError && !saveRequestError.requestId ? 'Editor request ID' : 'Request ID'} <code>{saveErrorId}</code>{/if}</p>
+      <p class="feedback" role="status">{saving ? 'Saving…' : saveError ? '' : edited ? 'Unsaved changes' : savedDocument ? 'Saved' : ''}</p>
+      <p class="feedback" role="alert">
+        {#if saveError}
+          {firstSave && !unavailable ? 'Create document failed.' : 'Save failed.'} {saveError.message} {saveError.requestId ? 'Request ID' : 'Editor request ID'} <code>{saveError.requestId ?? data.requestId}</code>
+        {/if}
+      </p>
       <div class="actions">
-        {#if canEdit}<button type="submit" aria-disabled={saving}>{retrySave ? (firstSave ? 'Retry creating document' : 'Retry save') : firstSave ? 'Create document' : 'Save changes'}</button>{/if}
+        {#if canEdit}<button type="submit" aria-disabled={saving}>{saveError?.retrySave ? (firstSave ? 'Retry creating document' : 'Retry save') : firstSave ? 'Create document' : 'Save changes'}</button>{/if}
         {#if saveError && memberCanEdit}<a href="/" data-sveltekit-reload onclick={reopen}>Reopen saved document</a>{/if}
       </div>
-      {#if canExport && (savedDocument || (form?.message && !unavailable))}
+      {#if (deniedSave?.canExport ?? data.canExport) && (savedDocument || (form?.message && !unavailable))}
         <nav class="actions" aria-label="Export saved document">
           <a href={`/export?format=txt${exportLink}`} download="document.txt">Export text</a>
           <a href={`/export?format=md${exportLink}`} download="document.md">Export Markdown</a>
@@ -203,8 +214,8 @@
     <form method="POST" enctype="multipart/form-data"
       action={savedDocument ? `/?/import&document=${savedDocument.id}` : '/?/import'}>
       <label for="import-file">Markdown or HTML file (up to 1 MB)</label>
-      {#key importField}
-        <input id="import-file" name={importField} type="file" aria-describedby="import-format-help" accept=".md,.markdown,.htm,.html" required />
+      {#key data.account}
+        <input id="import-file" name={field('file')} type="file" aria-describedby="import-format-help" accept=".md,.markdown,.htm,.html" required />
       {/key}
       <p id="import-format-help">HTML imports keep text, links, lists, and basic formatting. Markdown imports display raw HTML as text.</p>
       <input type="hidden" name="revision" value={savedDocument?.revision ?? ''} />
@@ -234,7 +245,7 @@
     </details>
   {/if}
   {#if signedIn}
-    <form method="POST" action="/auth/signout" onsubmit={forgetPendingSave}><button>Sign out</button></form>
+    <form method="POST" action="/auth/signout" onsubmit={() => forgetPendingSave()}><button>Sign out</button></form>
   {/if}
 {/if}
 

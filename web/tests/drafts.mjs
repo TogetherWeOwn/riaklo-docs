@@ -56,6 +56,32 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
           await button('Create document').click();
           await site.saved();
         },
+        // Let the Worker finish under the original sign-in, then hold its reply across a link click.
+        async holdSuccess() {
+          await site.createDocument();
+          await editor.fill(older);
+          await page.evaluate(() => {
+            const send = window.fetch;
+            window.fetch = async (...args) => {
+              const response = await send(...args);
+              if (new URL(response.url).search.startsWith('?/save')) {
+                window.fetch = send;
+                window.saveResult = (await response.clone().json()).type;
+                await new Promise(resolve => { window.releaseSave = resolve; });
+              }
+              return response;
+            };
+          });
+          await button('Save changes').click();
+          await page.waitForFunction(() => window.releaseSave !== undefined);
+          assert.equal(await page.evaluate(() => window.saveResult), 'success');
+          await page.getByRole('link', { name: 'Help and FAQs' }).click();
+          await editor.waitFor({ state: 'detached' });
+        },
+        async releaseSuccess() {
+          await page.evaluate(() => window.releaseSave());
+          await ready();
+        },
         // The next save never arrives, or it arrives and its reply is lost.
         dropSave: () => page.route(isSave, route => route.abort('failed'), { times: 1 }),
         dropReply: () => page.route(isSave, async route => {
@@ -289,7 +315,106 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       await site.hiddenFromNextMember();
     });
 
+    async function retryWithFullStorage(site) {
+      await site.createDocument();
+      await site.editor.fill(older);
+      await site.dropSave();
+      await site.button('Save changes').click();
+      await site.says('The save could not be confirmed.');
+      // The last failed draft fits, but neither the next edit nor its retry can replace it.
+      await site.page.evaluate(() => {
+        const set = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (key, value) {
+          if (this === sessionStorage && key === 'editor-pending-save') throw new DOMException('Full', 'QuotaExceededError');
+          set.call(this, key, value);
+        };
+      });
+      await site.editor.fill(newer);
+    }
+
+    await scenario('a late success after the reopened editor retried the same fallback draft', async site => {
+      await retryWithFullStorage(site);
+      // Hold the first retry before it reaches the network. Only the second retry goes
+      // through Playwright's abort handler, even though both target the same URL.
+      await site.page.evaluate(() => {
+        const send = window.fetch;
+        window.fetch = async (...args) => {
+          const [input] = args;
+          if (new URL(input instanceof Request ? input.url : input, location.href).search.startsWith('?/save')) {
+            window.fetch = send;
+            await new Promise(resolve => { window.releaseSave = resolve; });
+          }
+          return send(...args);
+        };
+      });
+      await site.button('Retry save').click();
+      await site.page.waitForFunction(() => window.releaseSave !== undefined);
+      await site.throughHelpAndBack();
+      await site.says('Your previous save was interrupted.');
+      assert.equal(await site.editor.inputValue(), older);
+
+      // The member submits the recovered text again. Both retries still rely on the same stored copy.
+      await site.dropSave();
+      await site.button('Retry save').click();
+      await site.says('The save could not be confirmed.');
+      const replied = site.page.waitForResponse(reply => isSave(new URL(reply.url())));
+      await site.page.evaluate(() => window.releaseSave());
+      const reply = await replied;
+      assert.equal((await reply.json()).type, 'success');
+      await site.ready();
+      await site.says('The save could not be confirmed.');
+      assert.equal(await site.editor.inputValue(), older);
+      await site.open();
+      assert.equal(await site.editor.inputValue(), older);
+      await site.says('A newer revision exists.');
+    });
+
+    for (const confirmed of [true, false]) {
+      await scenario(`a retry with full tab storage and a ${confirmed ? 'confirmed' : 'lost'} reply`, async site => {
+        await retryWithFullStorage(site);
+        if (!confirmed) await site.dropReply();
+        await site.button('Retry save').click();
+        if (confirmed) await site.saved();
+        else await site.says('The save could not be confirmed.');
+        await site.open();
+        assert.equal(await site.editor.inputValue(), confirmed ? newer : older);
+        if (confirmed) await site.saved();
+        else await site.says('A newer revision exists.');
+      });
+    }
+
+    for (const [change, expected] of [['edit', 'Other device'], ['deletion', '']]) {
+      await scenario(`a save confirmed on Help followed by an external ${change}`, async site => {
+        await site.holdSuccess();
+        await site.releaseSuccess();
+        if (expected) await site.saveElsewhere(expected);
+        else await access.deleteDocument();
+        await site.page.goBack();
+        await site.ready();
+        assert.equal(await site.editor.inputValue(), expected);
+        assert.equal((await site.page.getByRole('alert').textContent()).trim(), '');
+        await site.button(expected ? 'Save changes' : 'Create document').waitFor();
+      });
+    }
+
     for (const next of [true, false]) {
+      await scenario(`a late success after ${next ? 'another' : 'the same'} member lost a new save of identical text`, async site => {
+        await site.holdSuccess();
+        if (next) await site.signIn('draft-other');
+        await site.page.goBack();
+        await site.ready();
+        assert.equal(await site.editor.inputValue(), next ? '' : older);
+        await site.editor.fill(older);
+        await site.dropSave();
+        await site.button(next ? 'Create document' : 'Save changes').click();
+        await site.says('The save could not be confirmed.');
+        await site.releaseSuccess();
+        if (!next) await site.saveElsewhere('Other device');
+        await site.open();
+        assert.equal(await site.editor.inputValue(), older);
+        await site.says(next ? 'Your previous save was interrupted.' : 'A newer revision exists.');
+      });
+
       await scenario(`a slow reply after ${next ? 'the next' : 'the same'} member opened the editor again`, async site => {
         await site.createDocument();
         await site.editor.fill(newer);
