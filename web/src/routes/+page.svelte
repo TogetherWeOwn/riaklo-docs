@@ -78,8 +78,8 @@
       recovered: true,
       message: !memberCanEdit ? `You cannot save right now. ${copy}`
         : gone ? `This document is no longer available. ${copy}`
-        : retry ? 'Your previous save was interrupted. Retry to save your draft. Reopening the saved document discards it.'
-        : 'A newer revision exists. Copy your draft, then reopen the saved document and retry.'
+        : retry ? 'Your previous save was interrupted. Retry to save. Reopening discards your draft.'
+        : 'A newer revision exists. Copy your draft, then reopen and retry.'
     };
   });
 
@@ -117,7 +117,7 @@
           saveRequestError = {
             requestId,
             retrySave: retry,
-            message: retry ? 'The save could not be confirmed. Try again or reopen the saved document.'
+            message: retry ? 'The save could not be confirmed. Retry or reopen.'
               : result.error?.message ?? 'The save request was rejected.'
           };
           return;
@@ -196,9 +196,9 @@
       </div>
       {#if (deniedSave?.canExport ?? data.canExport) && (savedDocument || (form?.message && !unavailable))}
         <nav class="actions" aria-label="Export saved document">
-          <a href={`/export?format=txt${exportLink}`} download="document.txt">Export text</a>
-          <a href={`/export?format=md${exportLink}`} download="document.md">Export Markdown</a>
-          <a href={`/export?format=html${exportLink}`} download="document.html">Export HTML</a>
+          {#each [['txt', 'text'], ['md', 'Markdown'], ['html', 'HTML']] as [extension, name]}
+            <a href={`/export?format=${extension}${exportLink}`} download={`document.${extension}`}>Export {name}</a>
+          {/each}
         </nav>
       {/if}
     </form>
