@@ -184,9 +184,6 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
           await site.ready();
           await site.editor.fill(newer);
           await site.unsaved();
-          await site.throughHelpAndBack();
-          await site.unsaved();
-          assert.equal(await site.editor.inputValue(), newer);
           if (elsewhere === 'an edit') await site.saveElsewhere(expected);
           if (elsewhere === 'a deletion') await access.deleteDocument();
           await site.page.reload();
@@ -201,6 +198,21 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
         });
       }
     }
+
+    await scenario('a link after a reload settled a lost reply', async site => {
+      await site.createDocument();
+      await site.editor.fill(older);
+      await site.dropReply();
+      await site.button('Save changes').click();
+      await site.says('The save could not be confirmed.');
+      await site.page.reload();
+      await site.saved();
+      await site.ready();
+      await site.editor.fill(newer);
+      await site.throughHelpAndBack();
+      await site.unsaved();
+      assert.equal(await site.editor.inputValue(), newer);
+    });
 
     await scenario('a refusal after the member signed in again', async site => {
       await site.createDocument();
