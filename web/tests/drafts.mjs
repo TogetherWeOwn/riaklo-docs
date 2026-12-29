@@ -334,12 +334,21 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
 
     await scenario('a late success after the reopened editor retried the same fallback draft', async site => {
       await retryWithFullStorage(site);
-      const release = Promise.withResolvers();
-      await site.page.route(isSave, async route => {
-        await release.promise;
-        await route.continue();
-      }, { times: 1 });
+      // Hold the first retry before it reaches the network. Only the second retry goes
+      // through Playwright's abort handler, even though both target the same URL.
+      await site.page.evaluate(() => {
+        const send = window.fetch;
+        window.fetch = async (...args) => {
+          const [input] = args;
+          if (new URL(input instanceof Request ? input.url : input, location.href).search.startsWith('?/save')) {
+            window.fetch = send;
+            await new Promise(resolve => { window.releaseSave = resolve; });
+          }
+          return send(...args);
+        };
+      });
       await site.button('Retry save').click();
+      await site.page.waitForFunction(() => window.releaseSave !== undefined);
       await site.throughHelpAndBack();
       await site.says('Your previous save was interrupted.');
       assert.equal(await site.editor.inputValue(), older);
@@ -349,7 +358,7 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       await site.button('Retry save').click();
       await site.says('The save could not be confirmed.');
       const replied = site.page.waitForResponse(reply => isSave(new URL(reply.url())));
-      release.resolve();
+      await site.page.evaluate(() => window.releaseSave());
       const reply = await replied;
       assert.equal((await reply.json()).type, 'success');
       await site.ready();
