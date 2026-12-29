@@ -1,0 +1,342 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { withEditorSite } from './editor-site.mjs';
+
+const older = 'Older text';
+const newer = 'Newer text';
+const isSave = url => url.search.startsWith('?/save');
+
+// The switches that these cases need exist only on the local site.
+test('the newest draft survives a refused save and a lost reply', { skip: !!process.env.A11Y_URL }, async t => {
+  await withEditorSite(async ({ browser, origin, signInAs, access, ignoreHTTPSErrors }) => {
+    let members = 0;
+    const scenario = (name, exercise) => t.test(name, async () => {
+      const context = await browser.newContext({ ignoreHTTPSErrors });
+      await context.route('https://static.cloudflareinsights.com/**', route => route.abort());
+      const page = await context.newPage();
+      page.setDefaultTimeout(10_000);
+      const member = `draft-${++members}`;
+      const button = label => page.getByRole('button', { name: label, exact: true });
+      const says = text => page.getByRole('alert').filter({ hasText: text }).waitFor();
+      const editor = page.getByRole('textbox', { name: 'Document Markdown' });
+      const ready = () => page.waitForLoadState('networkidle');
+      const site = {
+        context, page, editor, button, says, ready,
+        signIn: (name = member) => signInAs(context, name),
+        async open() {
+          await page.goto(origin);
+          await ready();
+        },
+        async revisit() {
+          await Promise.all([
+            page.waitForResponse(response => new URL(response.url()).pathname === '/__data.json'),
+            page.getByRole('banner').getByRole('link').click()
+          ]);
+          await page.waitForURL(origin + '/');
+          await ready();
+        },
+        saved: () => page.getByRole('status').filter({ hasText: /^Saved$/ }).waitFor(),
+        unsaved: () => page.getByRole('status').filter({ hasText: /^Unsaved changes$/ }).waitFor(),
+        async saveElsewhere(text) {
+          const device = await browser.newContext({ ignoreHTTPSErrors, javaScriptEnabled: false });
+          try {
+            await signInAs(device, member);
+            const other = await device.newPage();
+            await other.goto(origin);
+            await other.getByRole('textbox', { name: 'Document Markdown' }).fill(text);
+            await other.getByRole('button', { name: 'Save changes', exact: true }).click();
+            await other.getByRole('status').filter({ hasText: /^Saved$/ }).waitFor();
+            assert.equal(await other.getByRole('textbox', { name: 'Document Markdown' }).inputValue(), text);
+          } finally {
+            await device.close();
+          }
+        },
+        async createDocument() {
+          await editor.fill('First version');
+          await button('Create document').click();
+          await site.saved();
+        },
+        // The next save never arrives, or it arrives and its reply is lost.
+        dropSave: () => page.route(isSave, route => route.abort('failed'), { times: 1 }),
+        dropReply: () => page.route(isSave, async route => {
+          const request = route.request();
+          await page.evaluate(([url, body]) => fetch(url, { method: 'POST', body: new URLSearchParams(body) }).then(reply => reply.text()),
+            [request.url(), request.postData()]);
+          await route.abort('failed');
+        }, { times: 1 }),
+        // A click before the page scripts are ready submits the form like this.
+        async submitNative() {
+          await Promise.all([page.waitForEvent('load'), page.locator('form[action^="/?/save"]').evaluate(form => form.submit())]);
+          await ready();
+        },
+        // Going back can restore typed text without its revision.
+        clearRevision: () => page.locator('select[name="revision"]').evaluate(select => { select.selectedIndex = 0; }),
+        async copyOnly(text) {
+          await says('This document is no longer available. Copy your draft to keep your changes.');
+          assert.equal(await editor.inputValue(), text);
+          assert.equal(await editor.isEditable(), false);
+          assert.equal(await page.getByRole('button', { name: /create|save|import|delete/i }).count(), 0);
+          assert.equal(await page.getByRole('navigation', { name: 'Export saved document' }).count(), 0);
+          assert.equal(await access.countDocuments(), 0, 'Nothing is stored without intent');
+        },
+        async hiddenFromNextMember() {
+          await signInAs(context, member + '-next');
+          for (const visit of [site.revisit, site.open, () => page.reload().then(ready)]) {
+            await visit();
+            await button('Create document').waitFor();
+            assert.equal(await editor.inputValue(), '', 'The next member sees no text');
+            const held = await page.evaluate(() => document.body.innerText + JSON.stringify({ ...sessionStorage }));
+            assert.ok(!held.includes(newer) && !held.includes(older), 'The tab holds no text of the first member');
+          }
+          assert.equal(await access.countDocuments(), 0);
+        },
+        // A link inside the app keeps the page scripts running, and the editor opens a second time.
+        async throughHelpAndBack() {
+          await page.getByRole('link', { name: 'Help and FAQs' }).click();
+          await editor.waitFor({ state: 'detached' });
+          await page.goBack();
+          await editor.waitFor();
+          await ready();
+        }
+      };
+      try {
+        await access.deleteDocument();
+        await site.signIn();
+        await site.open();
+        await exercise(site);
+      } finally {
+        for (const limit of ['readOnly', 'documentsOff', 'siteOff', 'closing']) access[limit] = false;
+        await context.close();
+      }
+    });
+
+    for (const revision of ['its revision', 'a blank revision']) {
+      await scenario(`a native save refused after a deletion, with ${revision}`, async site => {
+        await site.createDocument();
+        await site.dropSave();
+        await site.editor.fill(older);
+        await site.button('Save changes').click();
+        await site.says('The save could not be confirmed.');
+        await site.editor.fill(newer);
+        if (revision === 'a blank revision') await site.clearRevision();
+        await access.deleteDocument();
+        await site.submitNative();
+        await site.copyOnly(newer);
+        for (const visit of [site.throughHelpAndBack, () => site.page.reload().then(site.ready), site.revisit, site.open]) {
+          await visit();
+          await site.copyOnly(newer);
+        }
+        await site.hiddenFromNextMember();
+      });
+
+      await scenario(`a refusal that never arrives, with ${revision}`, async site => {
+        await site.createDocument();
+        await site.editor.fill(older);
+        if (revision === 'a blank revision') await site.clearRevision();
+        await access.deleteDocument();
+        await site.dropReply();
+        await site.button('Save changes').click();
+        await site.says('The save could not be confirmed.');
+        await site.editor.fill(newer);
+        for (const visit of [() => site.page.reload().then(site.ready), site.revisit, site.open]) {
+          await visit();
+          await site.copyOnly(newer);
+        }
+        await site.hiddenFromNextMember();
+      });
+    }
+
+    for (const lost of ['dropSave', 'dropReply']) {
+      await scenario(`a first save with a lost reply can be retried (${lost})`, async site => {
+        await site.editor.fill(older);
+        await site[lost]();
+        await site.button('Create document').click();
+        await site.says('The save could not be confirmed.');
+        await site.editor.fill(newer);
+        await site.page.reload();
+        await site.says('Your previous save was interrupted.');
+        assert.equal(await site.editor.inputValue(), newer);
+        await site.button(lost === 'dropSave' ? 'Retry creating document' : 'Retry save').click();
+        await site.saved();
+        await site.open();
+        assert.equal(await site.editor.inputValue(), newer);
+        assert.equal(await access.countDocuments(), 1);
+      });
+    }
+
+    // A reload can show that the save arrived after all. What the member types next was never sent, so it is an ordinary edit.
+    for (const lost of ['reply to a first save', 'reply to a later save', 'save, then undone']) {
+      for (const [elsewhere, expected] of [['nothing', older], ['an edit', 'Other device'], ['a deletion', '']]) {
+        await scenario(`typing after a reload settled a lost ${lost}, with ${elsewhere} elsewhere`, async site => {
+          if (!lost.includes('first')) await site.createDocument();
+          await site.editor.fill(older);
+          if (lost.includes('undone')) {
+            await site.button('Save changes').click();
+            await site.saved();
+            await site.editor.fill('Undone');
+            await site.dropSave();
+          } else await site.dropReply();
+          await site.button(lost.includes('first') ? 'Create document' : 'Save changes').click();
+          await site.says('The save could not be confirmed.');
+          if (lost.includes('undone')) await site.editor.fill(older);
+          await site.page.reload();
+          await site.saved();
+          await site.ready();
+          await site.editor.fill(newer);
+          await site.unsaved();
+          if (elsewhere === 'an edit') await site.saveElsewhere(expected);
+          if (elsewhere === 'a deletion') await access.deleteDocument();
+          await site.page.reload();
+          await site.ready();
+          assert.equal(await site.editor.inputValue(), expected);
+          assert.equal((await site.page.getByRole('alert').textContent()).trim(), '');
+          await site.editor.fill(newer);
+          await site.button(expected ? 'Save changes' : 'Create document').click();
+          await site.saved();
+          await site.open();
+          assert.equal(await site.editor.inputValue(), newer);
+        });
+      }
+    }
+
+    await scenario('a link after a reload settled a lost reply', async site => {
+      await site.createDocument();
+      await site.editor.fill(older);
+      await site.dropReply();
+      await site.button('Save changes').click();
+      await site.says('The save could not be confirmed.');
+      await site.page.reload();
+      await site.saved();
+      await site.ready();
+      await site.editor.fill(newer);
+      await site.throughHelpAndBack();
+      await site.unsaved();
+      assert.equal(await site.editor.inputValue(), newer);
+    });
+
+    await scenario('a refusal after the member signed in again', async site => {
+      await site.createDocument();
+      await site.editor.fill(newer);
+      await access.deleteDocument();
+      await site.signIn();
+      await site.button('Save changes').click();
+      await site.copyOnly(newer);
+      await site.open();
+      await site.copyOnly(newer);
+    });
+
+    await scenario('a native save refused while the account is closing', async site => {
+      await site.createDocument();
+      await site.dropSave();
+      await site.editor.fill(older);
+      await site.button('Save changes').click();
+      await site.says('The save could not be confirmed.');
+      await site.editor.fill(newer);
+      access.closing = true;
+      await site.submitNative();
+      await site.says('You cannot save this document. Copy your draft');
+      assert.equal(await site.editor.inputValue(), newer);
+      await site.page.reload();
+      await site.says('You cannot save right now. Copy your draft');
+      assert.equal(await site.editor.inputValue(), newer);
+      await site.revisit();
+      await site.says('You cannot save right now. Copy your draft');
+      assert.equal(await site.editor.inputValue(), newer);
+      access.closing = false;
+      await site.open();
+      await site.says('Your previous save was interrupted.');
+      assert.equal(await site.editor.inputValue(), newer);
+    });
+
+    for (const limit of ['documentsOff', 'siteOff']) {
+      for (const first of [true, false]) {
+        await scenario(`a ${first ? 'first save' : 'later save'} during an outage (${limit})`, async site => {
+          if (!first) await site.createDocument();
+          await site.editor.fill(older);
+          access[limit] = true;
+          await site.button(first ? 'Create document' : 'Save changes').click();
+          await site.says(/Request ID/);
+          assert.equal(await site.editor.inputValue(), older);
+          assert.equal(await site.editor.isEditable(), true);
+          await site.editor.fill(newer);
+          await site.page.reload();
+          await site.ready();
+          access[limit] = false;
+          await site.open();
+          await site.says('Your previous save was interrupted.');
+          assert.equal(await site.editor.inputValue(), newer);
+          await site.button(first ? 'Retry creating document' : 'Retry save').click();
+          await site.saved();
+          await site.open();
+          assert.equal(await site.editor.inputValue(), newer);
+          assert.equal(await access.countDocuments(), 1);
+        });
+      }
+    }
+
+    await scenario('a native save during an outage, then a deletion', async site => {
+      await site.createDocument();
+      await site.editor.fill(newer);
+      await site.clearRevision();
+      access.documentsOff = true;
+      await site.submitNative();
+      await site.says('Save could not be confirmed.');
+      assert.equal(await site.editor.inputValue(), newer);
+      access.documentsOff = false;
+      await access.deleteDocument();
+      await site.button('Retry save').click();
+      await site.copyOnly(newer);
+      await site.hiddenFromNextMember();
+    });
+
+    for (const next of [true, false]) {
+      await scenario(`a slow reply after ${next ? 'the next' : 'the same'} member opened the editor again`, async site => {
+        await site.createDocument();
+        await site.editor.fill(newer);
+        const release = Promise.withResolvers();
+        await site.page.route(isSave, async route => {
+          await release.promise;
+          await route.continue();
+        }, { times: 1 });
+        await site.button('Save changes').click();
+        if (next) await site.signIn('draft-slow-next');
+        await site.revisit();
+        if (next) await site.button('Create document').waitFor();
+        else await site.says('Your previous save was interrupted.');
+        const replied = site.page.waitForResponse(reply => isSave(new URL(reply.url())));
+        release.resolve();
+        await (await replied).finished();
+        await site.page.waitForFunction(() => document.querySelector('p[role="status"]').textContent !== 'Saving…');
+        assert.equal(await site.editor.inputValue(), next ? '' : newer);
+        assert.equal(await site.editor.isEditable(), true);
+        if (next) assert.ok(!(await site.page.content()).includes(newer), 'The next member sees no text');
+        await site.open();
+        assert.equal(await site.editor.inputValue(), next ? '' : newer);
+      });
+    }
+
+    await scenario('a slow reply after more text on the reopened page', async site => {
+      await site.createDocument();
+      await site.editor.fill(older);
+      const release = Promise.withResolvers();
+      await site.page.route(isSave, async route => {
+        await release.promise;
+        await route.continue();
+      }, { times: 1 });
+      await site.button('Save changes').click();
+      await site.throughHelpAndBack();
+      await site.says('Your previous save was interrupted.');
+      await site.editor.fill(newer);
+      const replied = site.page.waitForResponse(reply => isSave(new URL(reply.url())));
+      release.resolve();
+      await (await replied).finished();
+      await site.ready();
+      assert.equal(await site.editor.inputValue(), newer);
+      await site.page.reload();
+      await site.says('Your previous save was interrupted.');
+      assert.equal(await site.editor.inputValue(), newer);
+      await site.button('Retry save').click();
+      await site.saved();
+    });
+  });
+});

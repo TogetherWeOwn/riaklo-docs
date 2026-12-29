@@ -9,6 +9,7 @@ import { unstable_splitSqlQuery } from 'wrangler';
 
 const origin = 'https://ts-riaklo-docsperm-web.example.workers.dev';
 const readOnlyOrigin = 'https://ts-riaklo-docsreadonly-web.example.workers.dev';
+const outageOrigin = 'https://ts-riaklo-docsoutage-web.example.workers.dev';
 const issuer = 'https://ts-riaklo-docsperm-core.example.workers.dev';
 const storageOrigin = 'https://storage.example.test';
 const cookieName = '__Host-document-session';
@@ -211,6 +212,14 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     routes: [readOnlyOrigin + '/*'],
     bindings: { ...webConfig.bindings, DOCS_ORIGIN: readOnlyOrigin, DOCS_READ_ONLY: 'true' }
   });
+  options.workers.push({ ...apiConfig, name: 'api-off', bindings: { ...apiConfig.bindings, DOCS_TEST_ENABLED: 'false' } });
+  options.workers.push({
+    ...webConfig,
+    name: 'web-outage',
+    routes: [outageOrigin + '/*'],
+    bindings: { ...webConfig.bindings, DOCS_ORIGIN: outageOrigin },
+    serviceBindings: { ...webConfig.serviceBindings, DOCUMENTS: 'api-off' }
+  });
   const mf = new Miniflare(convertV4MiniflareOptions(options));
 
   async function cookie(subject, token = subject) {
@@ -362,6 +371,27 @@ test('document permission matrix on built Workers with D1 and fake body storage'
       await call(path, unentitled, 403, form);
       await call(path, mismatchedSession, 503, form);
     }
+    // An outage says nothing about a document: the member's own, a foreign and a missing one get one answer.
+    const otherKey = createHash('sha256').update(issuer).update('\0').update('other').digest('hex');
+    const ownId = await db.prepare('SELECT id FROM documents WHERE owner = ?').bind(otherKey).first('id');
+    for (const [path, form] of [[document], [save, { body: 'typed in the outage', revision: absent }], ...downloads.map(path => [path])]) {
+      const [own, foreign, missing] = await Promise.all([ownId, id, randomUUID()].map(async target =>
+        comparable((await call(path.replace(id, target), other, 503, form, outageOrigin)).text).replaceAll(target, 'DOCUMENT_ID')));
+      assert.equal(own, foreign, 'An outage must not single out a foreign document');
+      assert.equal(own, missing, 'An outage must not single out a missing document');
+      if (path === save) {
+        assert.ok(own.includes('typed in the outage</textarea>'), 'The page keeps the draft');
+        assert.match(own, /Retry save/);
+      }
+    }
+    for (const target of [ownId, id, absent]) {
+      const reopened = await call(`/?/save&document=${target}`, other, 303);
+      assert.equal(reopened.response.headers.get('location'), '/', 'The address of a refused save opens the editor');
+    }
+    const offline = new FormData();
+    offline.set('revision', '');
+    offline.set('file', new Blob(['Imported in the outage']), 'outage.md');
+    await call('/?/import', other, 503, offline, outageOrigin);
     billingDown = true;
     await call(download, owner, 503);
     billingDown = false;

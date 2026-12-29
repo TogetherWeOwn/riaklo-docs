@@ -5,7 +5,7 @@
   "scripts": {
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "build": "vite build",
-    "test:a11y": "node tests/a11y.mjs",
+    "test:a11y": "node tests/a11y.mjs && node tests/drafts.mjs",
     "test:vitals": "node tests/mobile-vitals.mjs"
   },
   "devDependencies": {
