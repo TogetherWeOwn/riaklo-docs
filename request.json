@@ -1,0 +1,12 @@
+{
+ "request": "a14de1ab0bda4e88",
+ "start_by": 1798527443,
+ "sha": "4c256822870cd67d427c8bb484a345ba736c641e",
+ "limit": 3600,
+ "cwd": ".",
+ "argv": [
+  "bash",
+  "-c",
+  "set -eo pipefail\nexport WRANGLER_SEND_METRICS=false CARGO_NET_GIT_FETCH_WITH_CLI=true\nexport GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.https://github.com/.insteadOf GIT_CONFIG_VALUE_0=ssh://git@github.com/\n(cd web && npm ci --no-audit --no-fund) || exit 127\n(cd web && npx --no-install playwright install --with-deps chromium > /tmp/playwright.log) || exit 127\ncargo install worker-build --version 0.9.0 --locked --debug 2>&1 | tail -10 || exit 127\nbash scripts/build-release-bundle.sh \"$PWD/result\" 2>&1 | tail -5 || exit 127\nexport A11Y_BUNDLE=\"$PWD/result/bundle/web\" A11Y_ASSETS=\"$PWD/result/bundle/assets\" A11Y_API=\"$PWD/result/bundle/api\" A11Y_MIGRATIONS=\"$PWD/result/bundle/migrations\"\ngit fetch --depth 1 origin 88527af9027137dd1b8344d29f0204d23b40e498 || exit 127\ncd web\necho \"Current head $(git rev-parse HEAD)\"\nnpm run check\nfailed=0\ntimeout 240 node tests/drafts.mjs || failed=1\ntimeout 210 node tests/a11y.mjs || failed=1\ntimeout 250 npm run test:vitals || failed=1\necho \"Before quota fix $(git rev-parse FETCH_HEAD) with the same browser cases\"\ngit restore -s FETCH_HEAD -- src\nnpm run build 2>&1 | tail -6 || exit 127\nrm -f .wrangler/deploy/config.json\nnpx --no-install wrangler deploy --config wrangler.toml --env=\"\" --dry-run --outdir .svelte-kit/a11y-worker 2>&1 | tail -4 || exit 127\nunset A11Y_BUNDLE A11Y_ASSETS\nsed -i 's/const scenario = (name, exercise) => t.test/const scenario = (name, exercise) => name.startsWith(\"a retry with full tab storage\") \\&\\& t.test/' tests/drafts.mjs\nrc=0\ntimeout 100 node tests/drafts.mjs 2>&1 | tee /tmp/before.log || rc=$?\ntest \"$rc\" = 1 && grep -q 'fail 2' /tmp/before.log && grep -q '✖ a retry with full tab storage and a confirmed reply' /tmp/before.log && grep -q '✔ a retry with full tab storage and a lost reply' /tmp/before.log || failed=1\nexit \"$failed\""
+ ]
+}
