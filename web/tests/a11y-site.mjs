@@ -5,7 +5,7 @@ import { withEditorSite } from './editor-site.mjs';
 
 export async function runEditorAudit(exercise) {
   const violations = [];
-  await withEditorSite(async ({ browser, origin, sha, open: openPage, signIn, ignoreHTTPSErrors }) => {
+  await withEditorSite(async ({ browser, origin, sha, open: openPage, signIn, signInAs, access, ignoreHTTPSErrors }) => {
     const context = await browser.newContext({
       viewport: { width: 320, height: 800 }, reducedMotion: 'reduce', ignoreHTTPSErrors
     });
@@ -50,7 +50,7 @@ export async function runEditorAudit(exercise) {
 
     await signIn(context);
     await open();
-    await exercise({ page, context, open, audit, holdNextSave });
+    await exercise({ page, context, open, audit, signInAs, access, holdNextSave });
     await open('/support/export');
     await audit('Export help');
     await context.unrouteAll({ behavior: 'wait' });

@@ -208,3 +208,12 @@ and the restoration readback before restoring public ingress. Recheck both Worke
 revisions, D1 health, the error page and telemetry afterwards.
 
 Keep `REVISION_BYTES_ENABLED=false` in the checked-in profiles. Apply the additive revision body migration before deploying the Worker. If a later rollout enables optimized writes, retain this release or a later reader-capable API for rollback. Turning the flag off restores raw writes while preserving reads of compressed and shared revisions. Historical raw bodies remain readable.
+
+The editor textarea submits an account-scoped `body-<account>` field, and `actions.save`
+in `web/src/routes/+page.server.ts` accepts both `body-<account>` and legacy `body`.
+Once production is serving, do not roll back this form change with a single revert while
+tabs may still be open, because a handler that reads only `body` treats a missing `body`
+field as an empty document and can overwrite the saved head. Roll back in two steps
+instead: first revert `web/src/routes/+page.svelte` to `name="body"` while keeping the
+`body-<account>` reader in `web/src/routes/+page.server.ts`, then remove the reader in a
+later deploy once already-open tabs have closed or reloaded.

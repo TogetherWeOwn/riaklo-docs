@@ -35,7 +35,7 @@ def call(browser, url, status=200, data=None, headers=None):
 
 
 def editor_body(html):
-    match = re.search(rb'<textarea\b[^>]*\bname="body"[^>]*>(.*?)</textarea>', html, re.S)
+    match = re.search(rb'<textarea\b[^>]*\bname="body(?:-[A-Za-z0-9_-]+)?"[^>]*>(.*?)</textarea>', html, re.S)
     assert match, "Missing signed-in editor text"
     return markup.unescape(match[1].decode())
 

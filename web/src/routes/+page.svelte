@@ -1,6 +1,6 @@
 <script lang="ts">
   import { enhance, type SubmitFunction } from '$app/forms';
-  import { onMount } from 'svelte';
+  import { afterNavigate, beforeNavigate } from '$app/navigation';
   import { forgetPendingSave, readPendingSave, rememberPendingSave } from '#lib/pending-save.ts';
   import type { Document } from '#lib/server/document.ts';
   import type { PageProps } from './$types';
@@ -15,8 +15,10 @@
   let draft = $state.raw<{ data: PageProps['data']; body: string }>();
   let recoveredRevision = $state<string>();
   let saving = $state(false);
-  let saveRequestError = $state<{ message: string; requestId?: string; retry: boolean }>();
+  let saveRequestError = $state<{ message: string; requestId?: string; retry: boolean; recovered?: boolean }>();
   let saveId = $state<string>(crypto.randomUUID());
+  // Include the account key so the browser does not restore one account's typed text into another's page.
+  const bodyField = $derived(data.account ? `body-${data.account}` : 'body');
   // The saves sent since the last confirmed one. A lost reply can leave any of them as the saved document.
   let sent = $derived(form?.sent ?? []);
   const draftBody = $derived(draft?.data === data ? draft.body : form?.body ?? savedDocument?.body ?? '');
@@ -27,8 +29,14 @@
   const saveErrorId = $derived(saveRequestError ? saveRequestError.requestId ?? data.requestId : form?.requestId);
   const saveStatus = $derived(saving ? 'Saving…' : saveError ? '' : edited ? 'Unsaved changes' : savedDocument ? 'Saved' : '');
 
-  onMount(() => {
-    const pending = readPendingSave(canEdit ? data.draftScope : undefined);
+  // Links inside the app replace this page without a reload, so the browser cannot bring typed text back.
+  beforeNavigate(({ willUnload }) => {
+    if (edited && !willUnload) rememberPendingSave(data.draftScope, { revision, body: draftBody, sent });
+  });
+
+  afterNavigate(() => {
+    // A page that answers a refused save already shows the text it was sent, which can be newer than the stored draft.
+    const pending = readPendingSave(canEdit || !form ? data.draftScope : undefined);
     if (!pending) return;
     sent = pending.sent ?? [];
     if (savedDocument?.body === pending.body) {
@@ -37,17 +45,34 @@
     }
     draft = { data, body: pending.body };
     recoveredRevision = pending.revision;
+    saveRequestError = undefined;
+    // The member may be able to edit again soon, so the stored draft stays until then.
+    if (!canEdit) {
+      saveRequestError = { retry: false, message: 'You cannot save right now. Copy your draft to keep your changes.' };
+      return;
+    }
+    // Nothing was sent, so this is only typed text and the page holds it again.
+    if (!sent.length) return forgetPendingSave();
     const retry = [pending.revision, ...sent].includes(savedDocument?.revision ?? '');
     saveRequestError = {
       retry,
-      message: retry ? 'Your previous save was interrupted. Retry to save your draft.'
+      recovered: true,
+      message: retry ? 'Your previous save was interrupted. Retry to save your draft. Reopening the saved document discards it.'
         : 'A newer revision exists. Copy your draft, then reopen the saved document and retry.'
     };
   });
 
+  // The connection can still be down, so text without a confirmed save goes along to the reopened page.
+  // That page compares it with the saved document. Its own link then discards it.
+  function reopen() {
+    if (retrySave && !saveRequestError?.recovered) {
+      rememberPendingSave(data.draftScope, { revision, body: draftBody, sent });
+    } else forgetPendingSave();
+  }
+
   const save: SubmitFunction = ({ formData, cancel }) => {
     if (saving || !canEdit) return cancel();
-    const body = String(formData.get('body') ?? '').replaceAll('\r\n', '\n');
+    const body = String(formData.get(bodyField) ?? '').replaceAll('\r\n', '\n');
     const submittedData = data;
     formData.set('confirmation', 'inline');
     sent = [...new Set([...formData.getAll('sent'), formData.get('save')].map(String))];
@@ -106,9 +131,10 @@
   {#if signedIn || form?.message}
     <form method="POST" action={savedDocument ? `/?/save&document=${savedDocument.id}` : '/?/save'} aria-labelledby="editor-heading" use:enhance={save}>
       <label for="document">Document Markdown</label>
-      <textarea id="document" name="body" rows="16" spellcheck="true" readonly={!canEdit || saving}
+      <textarea id="document" name={bodyField} rows="16" spellcheck="true" readonly={!canEdit || saving}
         bind:value={() => draftBody, (body) => draft = { data, body }}></textarea>
       <input type="hidden" name="save" value={saveId} />
+      <input type="hidden" name="account" value={data.account} />
       {#each sent as id (id)}<input type="hidden" name="sent" value={id} />{/each}
       {#key confirmed}
         <!-- Going back restores typed text on a page that opened the latest save. A restored select keeps the page from
@@ -126,7 +152,7 @@
       <p class="feedback" role="alert">{#if saveError}{savedDocument || revision ? 'Save failed.' : 'Create document failed.'} {saveError} {saveRequestError && !saveRequestError.requestId ? 'Editor request ID' : 'Request ID'} <code>{saveErrorId}</code>{/if}</p>
       <div class="actions">
         {#if canEdit}<button type="submit" aria-disabled={saving}>{retrySave ? (savedDocument || revision ? 'Retry save' : 'Retry creating document') : savedDocument ? 'Save changes' : 'Create document'}</button>{/if}
-        {#if saveError && canEdit}<a href="/" data-sveltekit-reload onclick={forgetPendingSave}>Reopen saved document</a>{/if}
+        {#if saveError && canEdit}<a href="/" data-sveltekit-reload onclick={reopen}>Reopen saved document</a>{/if}
       </div>
       {#if canExport && (savedDocument || form?.message)}
         <nav class="actions" aria-label="Export saved document">
@@ -144,6 +170,7 @@
       <input id="import-file" name="file" type="file" aria-describedby="import-format-help" accept=".md,.markdown,.htm,.html" required />
       <p id="import-format-help">HTML imports keep text, links, lists, and basic formatting. Markdown imports display raw HTML as text.</p>
       <input type="hidden" name="revision" value={savedDocument?.revision ?? ''} />
+      <input type="hidden" name="account" value={data.account} />
       <button type="submit" disabled={saving || edited || !!saveError}>
         {savedDocument ? 'Replace with imported file' : 'Import document'}
       </button>
