@@ -18,9 +18,9 @@ interface PendingSave extends SaveAttempt {
   body: string;
 }
 
-export function forgetPendingSave() {
+export function forgetPendingSave(expected?: string) {
   try {
-    sessionStorage.removeItem(key);
+    if (!expected || sessionStorage.getItem(key) === expected) sessionStorage.removeItem(key);
   } catch {
     // Browsers can disable storage. The open editor still keeps the draft.
   }
@@ -29,7 +29,9 @@ export function forgetPendingSave() {
 export function rememberPendingSave(scope: string | undefined, draft: PendingSave) {
   if (!scope) return;
   try {
-    sessionStorage.setItem(key, JSON.stringify({ ...draft, scope, expires: Date.now() + lifetime }));
+    const value = JSON.stringify({ ...draft, scope, expires: Date.now() + lifetime });
+    sessionStorage.setItem(key, value);
+    return value;
   } catch {
     // A denied or full store does not block the save, and keeps the copy it already has.
   }
