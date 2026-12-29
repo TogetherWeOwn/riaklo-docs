@@ -315,22 +315,54 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       await site.hiddenFromNextMember();
     });
 
+    async function retryWithFullStorage(site) {
+      await site.createDocument();
+      await site.editor.fill(older);
+      await site.dropSave();
+      await site.button('Save changes').click();
+      await site.says('The save could not be confirmed.');
+      // The last failed draft fits, but neither the next edit nor its retry can replace it.
+      await site.page.evaluate(() => {
+        const set = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (key, value) {
+          if (this === sessionStorage && key === 'editor-pending-save') throw new DOMException('Full', 'QuotaExceededError');
+          set.call(this, key, value);
+        };
+      });
+      await site.editor.fill(newer);
+    }
+
+    await scenario('a late success after the reopened editor retried the same fallback draft', async site => {
+      await retryWithFullStorage(site);
+      const release = Promise.withResolvers();
+      await site.page.route(isSave, async route => {
+        await release.promise;
+        await route.continue();
+      }, { times: 1 });
+      await site.button('Retry save').click();
+      await site.throughHelpAndBack();
+      await site.says('Your previous save was interrupted.');
+      assert.equal(await site.editor.inputValue(), older);
+
+      // The member submits the recovered text again. Both retries still rely on the same stored copy.
+      await site.dropSave();
+      await site.button('Retry save').click();
+      await site.says('The save could not be confirmed.');
+      const replied = site.page.waitForResponse(reply => isSave(new URL(reply.url())));
+      release.resolve();
+      const reply = await replied;
+      assert.equal((await reply.json()).type, 'success');
+      await site.ready();
+      await site.says('The save could not be confirmed.');
+      assert.equal(await site.editor.inputValue(), older);
+      await site.open();
+      assert.equal(await site.editor.inputValue(), older);
+      await site.says('A newer revision exists.');
+    });
+
     for (const confirmed of [true, false]) {
       await scenario(`a retry with full tab storage and a ${confirmed ? 'confirmed' : 'lost'} reply`, async site => {
-        await site.createDocument();
-        await site.editor.fill(older);
-        await site.dropSave();
-        await site.button('Save changes').click();
-        await site.says('The save could not be confirmed.');
-        // The last failed draft fits, but neither the next edit nor its retry can replace it.
-        await site.page.evaluate(() => {
-          const set = Storage.prototype.setItem;
-          Storage.prototype.setItem = function (key, value) {
-            if (this === sessionStorage && key === 'editor-pending-save') throw new DOMException('Full', 'QuotaExceededError');
-            set.call(this, key, value);
-          };
-        });
-        await site.editor.fill(newer);
+        await retryWithFullStorage(site);
         if (!confirmed) await site.dropReply();
         await site.button('Retry save').click();
         if (confirmed) await site.saved();

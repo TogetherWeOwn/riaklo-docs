@@ -1,3 +1,9 @@
+<script module lang="ts">
+  // Only the browser submits. This counter spans editor visits in the same tab, so even two
+  // retries that couldn't replace the same stored copy have distinct owners.
+  let latestSubmission = 0;
+</script>
+
 <script lang="ts">
   import { enhance, type SubmitFunction } from '$app/forms';
   import { afterNavigate, beforeNavigate } from '$app/navigation';
@@ -100,6 +106,7 @@
       target,
       sent: [...new Set([...formData.getAll('sent'), formData.get('save')].map(String))]
     };
+    const submission = ++latestSubmission;
     const pending = remember(body);
     saveId = crypto.randomUUID();
     saveRequestError = undefined;
@@ -107,7 +114,7 @@
     return async ({ result, update }) => {
       // Only retire the exact entry held at submission, including the sign-in, save IDs and text.
       const head = result.type === 'success' && result.data?.savedHead as Omit<Document, 'body'>;
-      if (head && pending) forgetPendingSave(pending);
+      if (head && pending && submission === latestSubmission) forgetPendingSave(pending);
       // A later page owns its own editor, including any save in progress.
       if (!editor || data !== submittedData) return;
       try {
