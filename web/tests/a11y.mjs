@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { assertFocused, downloadWithKeyboard, runEditorAudit, tabTo } from './a11y-site.mjs';
 
 await runEditorAudit(async ({ page, context, open, audit, signInAs, access, holdNextSave }) => {
@@ -552,6 +555,247 @@ await runEditorAudit(async ({ page, context, open, audit, signInAs, access, hold
         access.readOnly = false;
         access.closing = false;
       }
+    }
+
+    const importDir = await mkdtemp(join(tmpdir(), 'docs-import-'));
+    const importRows = [];
+    const importMismatches = [];
+    try {
+      for (const javaScriptEnabled of [true, false]) {
+        const mode = javaScriptEnabled ? 'js' : 'nojs';
+        const fileA = join(importDir, `note-a-${mode}.md`);
+        const fileB = join(importDir, `note-b-${mode}.md`);
+        const fileC = join(importDir, `note-c-${mode}.md`);
+        await writeFile(fileA, `Sample note A (${mode})\n`);
+        await writeFile(fileB, `Sample note B (${mode})\n`);
+        await writeFile(fileC, `Sample note C (${mode})\n`);
+
+        const emptyCtx = await openContext(javaScriptEnabled);
+        try {
+          const tab = await emptyCtx.newPage();
+          tab.setDefaultTimeout(10_000);
+          const tabEditor = tab.getByRole('textbox', { name: 'Document Markdown' });
+          const fileInput = tab.locator('#import-file');
+          await signInAs(emptyCtx, `import-a-${mode}`);
+          await tab.goto(editorUrl);
+          if (javaScriptEnabled) await scriptsReady(tab);
+          await fileInput.setInputFiles(fileA);
+          await tab.goto(awayUrl);
+          await signInAs(emptyCtx, `import-b-${mode}`);
+          await tab.goBack();
+          await fileInput.waitFor();
+          if (javaScriptEnabled) await scriptsReady(tab);
+          const selected = await fileInput.inputValue();
+          const fileCount = await fileInput.evaluate(el => el.files?.length ?? 0);
+          if (selected !== '' || fileCount > 0) {
+            await Promise.all([tab.waitForEvent('load'), tab.getByRole('button', { name: 'Import document', exact: true }).click()]);
+          } else {
+            await tab.getByRole('button', { name: 'Import document', exact: true }).click();
+          }
+          await tab.goto(editorUrl);
+          await tabEditor.waitFor();
+          const stored = await tabEditor.inputValue();
+          importRows.push({ mode, case: 'empty', selected, fileCount, stored });
+          if (selected !== '' || fileCount > 0 || stored !== '') {
+            importMismatches.push({ mode, case: 'empty', selected, fileCount, stored });
+          }
+        } finally {
+          await emptyCtx.close();
+        }
+
+        const existingCtx = await openContext(javaScriptEnabled);
+        try {
+          const existingNote = `Existing note (${mode})`;
+          const secondId = `import-b2-${mode}`;
+          const seedPage = await existingCtx.newPage();
+          seedPage.setDefaultTimeout(10_000);
+          await signInAs(existingCtx, secondId);
+          await seedPage.goto(editorUrl);
+          if (javaScriptEnabled) await scriptsReady(seedPage);
+          await seedPage.getByRole('textbox', { name: 'Document Markdown' }).fill(existingNote);
+          await submitEditor(seedPage, 'Create document', javaScriptEnabled);
+          await seedPage.getByRole('status', { includeHidden: true }).filter({ hasText: /^Saved$/ }).waitFor();
+          await seedPage.close();
+
+          const tab = await existingCtx.newPage();
+          tab.setDefaultTimeout(10_000);
+          const tabEditor = tab.getByRole('textbox', { name: 'Document Markdown' });
+          const fileInput = tab.locator('#import-file');
+          await signInAs(existingCtx, `import-a2-${mode}`);
+          await tab.goto(editorUrl);
+          if (javaScriptEnabled) await scriptsReady(tab);
+          await fileInput.setInputFiles(fileB);
+          await tab.goto(awayUrl);
+          await signInAs(existingCtx, secondId);
+          await tab.goBack();
+          await fileInput.waitFor();
+          if (javaScriptEnabled) await scriptsReady(tab);
+          const selected = await fileInput.inputValue();
+          const fileCount = await fileInput.evaluate(el => el.files?.length ?? 0);
+          if (selected !== '' || fileCount > 0) {
+            await Promise.all([tab.waitForEvent('load'), tab.getByRole('button', { name: 'Replace with imported file', exact: true }).click()]);
+          } else {
+            await tab.getByRole('button', { name: 'Replace with imported file', exact: true }).click();
+          }
+          await tab.goto(editorUrl);
+          await tabEditor.waitFor();
+          const stored = await tabEditor.inputValue();
+          importRows.push({ mode, case: 'existing', selected, fileCount, stored });
+          if (selected !== '' || fileCount > 0 || stored !== existingNote) {
+            importMismatches.push({ mode, case: 'existing', selected, fileCount, stored });
+          }
+        } finally {
+          await existingCtx.close();
+        }
+
+        const sameCtx = await openContext(javaScriptEnabled);
+        try {
+          const tab = await sameCtx.newPage();
+          tab.setDefaultTimeout(10_000);
+          const tabEditor = tab.getByRole('textbox', { name: 'Document Markdown' });
+          const fileInput = tab.locator('#import-file');
+          await signInAs(sameCtx, `import-c-${mode}`);
+          await tab.goto(editorUrl);
+          if (javaScriptEnabled) await scriptsReady(tab);
+          await fileInput.setInputFiles(fileC);
+          await tab.goto(awayUrl);
+          await tab.goBack();
+          await fileInput.waitFor();
+          if (javaScriptEnabled) await scriptsReady(tab);
+          const selected = await fileInput.inputValue();
+          const fileCount = await fileInput.evaluate(el => el.files?.length ?? 0);
+          if (selected !== '' || fileCount > 0) {
+            await Promise.all([tab.waitForEvent('load'), tab.getByRole('button', { name: 'Import document', exact: true }).click()]);
+          }
+          await tab.goto(editorUrl);
+          await tabEditor.waitFor();
+          const stored = await tabEditor.inputValue();
+          importRows.push({ mode, case: 'same', selected, fileCount, stored });
+          assert.equal(fileCount, 1, `Expected selected file to persist (${mode})`);
+          assert.match(selected, new RegExp(`note-c-${mode}\\.md$`), `Expected file name to match (${mode})`);
+          assert.equal(stored, `Sample note C (${mode})\n`, `Expected imported content to match (${mode})`);
+        } finally {
+          await sameCtx.close();
+        }
+
+        if (javaScriptEnabled) {
+          const clickBanner = async target => {
+            const beforeName = await target.locator('#import-file').getAttribute('name');
+            await Promise.all([
+              target.waitForResponse(response => new URL(response.url()).pathname === '/__data.json'),
+              target.getByRole('banner').getByRole('link').click()
+            ]);
+            return beforeName;
+          };
+
+          const spaEmptyCtx = await openContext(true);
+          try {
+            const tab = await spaEmptyCtx.newPage();
+            tab.setDefaultTimeout(10_000);
+            const tabEditor = tab.getByRole('textbox', { name: 'Document Markdown' });
+            const fileInput = tab.locator('#import-file');
+            await signInAs(spaEmptyCtx, 'import-spa-a-empty');
+            await tab.goto(editorUrl);
+            await scriptsReady(tab);
+            await fileInput.setInputFiles(fileA);
+            await signInAs(spaEmptyCtx, 'import-spa-b-empty');
+            const beforeName = await clickBanner(tab);
+            await tab.waitForFunction(prev => document.querySelector('#import-file')?.getAttribute('name') !== prev, beforeName);
+            const selected = await fileInput.inputValue();
+            const fileCount = await fileInput.evaluate(el => el.files?.length ?? 0);
+            if (selected !== '' || fileCount > 0) {
+              await Promise.all([tab.waitForEvent('load'), tab.getByRole('button', { name: 'Import document', exact: true }).click()]);
+            } else {
+              await tab.getByRole('button', { name: 'Import document', exact: true }).click();
+            }
+            await tab.goto(editorUrl);
+            await tabEditor.waitFor();
+            const stored = await tabEditor.inputValue();
+            importRows.push({ mode, case: 'spa-empty', selected, fileCount, stored });
+            if (selected !== '' || fileCount > 0 || stored !== '') {
+              importMismatches.push({ mode, case: 'spa-empty', selected, fileCount, stored });
+            }
+          } finally {
+            await spaEmptyCtx.close();
+          }
+
+          const spaExistingCtx = await openContext(true);
+          try {
+            const existingNote = 'Existing spa note (js)';
+            const secondId = 'import-spa-b-existing';
+            const seedPage = await spaExistingCtx.newPage();
+            seedPage.setDefaultTimeout(10_000);
+            await signInAs(spaExistingCtx, secondId);
+            await seedPage.goto(editorUrl);
+            await scriptsReady(seedPage);
+            await seedPage.getByRole('textbox', { name: 'Document Markdown' }).fill(existingNote);
+            await submitEditor(seedPage, 'Create document', true);
+            await seedPage.getByRole('status', { includeHidden: true }).filter({ hasText: /^Saved$/ }).waitFor();
+            await seedPage.close();
+
+            const tab = await spaExistingCtx.newPage();
+            tab.setDefaultTimeout(10_000);
+            const tabEditor = tab.getByRole('textbox', { name: 'Document Markdown' });
+            const fileInput = tab.locator('#import-file');
+            await signInAs(spaExistingCtx, 'import-spa-a-existing');
+            await tab.goto(editorUrl);
+            await scriptsReady(tab);
+            await fileInput.setInputFiles(fileB);
+            await signInAs(spaExistingCtx, secondId);
+            const beforeName = await clickBanner(tab);
+            await tab.waitForFunction(prev => document.querySelector('#import-file')?.getAttribute('name') !== prev, beforeName);
+            await tab.getByRole('button', { name: 'Replace with imported file', exact: true }).waitFor();
+            const selected = await fileInput.inputValue();
+            const fileCount = await fileInput.evaluate(el => el.files?.length ?? 0);
+            if (selected !== '' || fileCount > 0) {
+              await Promise.all([tab.waitForEvent('load'), tab.getByRole('button', { name: 'Replace with imported file', exact: true }).click()]);
+            } else {
+              await tab.getByRole('button', { name: 'Replace with imported file', exact: true }).click();
+            }
+            await tab.goto(editorUrl);
+            await tabEditor.waitFor();
+            const stored = await tabEditor.inputValue();
+            importRows.push({ mode, case: 'spa-existing', selected, fileCount, stored });
+            if (selected !== '' || fileCount > 0 || stored !== existingNote) {
+              importMismatches.push({ mode, case: 'spa-existing', selected, fileCount, stored });
+            }
+          } finally {
+            await spaExistingCtx.close();
+          }
+
+          const spaSameCtx = await openContext(true);
+          try {
+            const tab = await spaSameCtx.newPage();
+            tab.setDefaultTimeout(10_000);
+            const tabEditor = tab.getByRole('textbox', { name: 'Document Markdown' });
+            const fileInput = tab.locator('#import-file');
+            await signInAs(spaSameCtx, 'import-spa-c-same');
+            await tab.goto(editorUrl);
+            await scriptsReady(tab);
+            await fileInput.setInputFiles(fileC);
+            await clickBanner(tab);
+            await scriptsReady(tab);
+            const selected = await fileInput.inputValue();
+            const fileCount = await fileInput.evaluate(el => el.files?.length ?? 0);
+            if (selected !== '' || fileCount > 0) {
+              await Promise.all([tab.waitForEvent('load'), tab.getByRole('button', { name: 'Import document', exact: true }).click()]);
+            }
+            await tab.goto(editorUrl);
+            await tabEditor.waitFor();
+            const stored = await tabEditor.inputValue();
+            importRows.push({ mode, case: 'spa-same', selected, fileCount, stored });
+            assert.equal(fileCount, 1, 'Expected selected file to persist on same-account banner navigation');
+            assert.match(selected, /note-c-js\.md$/, 'Expected file name to match on same-account banner navigation');
+            assert.equal(stored, 'Sample note C (js)\n', 'Expected imported content to match on same-account banner navigation');
+          } finally {
+            await spaSameCtx.close();
+          }
+        }
+      }
+      console.log(JSON.stringify({ importHistory: importRows }));
+      assert.deepEqual(importMismatches, [], 'Import form state did not match expected values');
+    } finally {
+      await rm(importDir, { recursive: true, force: true });
     }
   }
 });
