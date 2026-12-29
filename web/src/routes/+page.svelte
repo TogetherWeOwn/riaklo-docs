@@ -22,8 +22,9 @@
   let saving = $state(false);
   let saveId = $state.raw<string>(crypto.randomUUID());
   // Include the account key so the browser does not restore one account's typed text into another's page.
-  const bodyField = $derived(data.account ? `body-${data.account}` : 'body');
-  const importField = $derived(data.account ? `file-${data.account}` : 'file');
+  function field(name: string) {
+    return data.account ? `${name}-${data.account}` : name;
+  }
   const sent = $derived(current.sent ?? []);
   const draftBody = $derived(draft?.data === data ? draft.body : form?.body ?? savedDocument?.body ?? '');
   const edited = $derived(draftBody !== (savedDocument?.body ?? ''));
@@ -91,7 +92,7 @@
 
   const save: SubmitFunction = ({ formData, cancel }) => {
     if (saving || !canEdit) return cancel();
-    const body = String(formData.get(bodyField) ?? '').replaceAll('\r\n', '\n');
+    const body = String(formData.get(field('body')) ?? '').replaceAll('\r\n', '\n');
     const submittedData = data;
     formData.set('confirmation', 'inline');
     attempt = {
@@ -104,7 +105,7 @@
     saveRequestError = undefined;
     saving = true;
     return async ({ result, update }) => {
-      // Only retire the exact entry we wrote, including the sign-in, save IDs and text.
+      // Only retire the exact entry held at submission, including the sign-in, save IDs and text.
       const head = result.type === 'success' && result.data?.savedHead as Omit<Document, 'body'>;
       if (head && pending) forgetPendingSave(pending);
       // A later page owns its own editor, including any save in progress.
@@ -165,7 +166,7 @@
     <form method="POST" action={target ? `/?/save&document=${target}` : '/?/save'} aria-labelledby="editor-heading" use:enhance={save}>
       <label for="document">Document Markdown</label>
       <!-- Until a save is confirmed, the stored copy follows the typed text, so it is never older than what the member saw. -->
-      <textarea bind:this={editor} id="document" name={bodyField} rows="16" spellcheck="true" readonly={!canEdit || saving}
+      <textarea bind:this={editor} id="document" name={field('body')} rows="16" spellcheck="true" readonly={!canEdit || saving}
         oninput={() => sent.length && remember(editor?.value)}
         bind:value={() => draftBody, (body) => draft = { data, body }}></textarea>
       <input type="hidden" name="save" value={saveId} />
@@ -206,8 +207,8 @@
     <form method="POST" enctype="multipart/form-data"
       action={savedDocument ? `/?/import&document=${savedDocument.id}` : '/?/import'}>
       <label for="import-file">Markdown or HTML file (up to 1 MB)</label>
-      {#key importField}
-        <input id="import-file" name={importField} type="file" aria-describedby="import-format-help" accept=".md,.markdown,.htm,.html" required />
+      {#key data.account}
+        <input id="import-file" name={field('file')} type="file" aria-describedby="import-format-help" accept=".md,.markdown,.htm,.html" required />
       {/key}
       <p id="import-format-help">HTML imports keep text, links, lists, and basic formatting. Markdown imports display raw HTML as text.</p>
       <input type="hidden" name="revision" value={savedDocument?.revision ?? ''} />

@@ -315,6 +315,33 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       await site.hiddenFromNextMember();
     });
 
+    for (const confirmed of [true, false]) {
+      await scenario(`a retry with full tab storage and a ${confirmed ? 'confirmed' : 'lost'} reply`, async site => {
+        await site.createDocument();
+        await site.editor.fill(older);
+        await site.dropSave();
+        await site.button('Save changes').click();
+        await site.says('The save could not be confirmed.');
+        // The last failed draft fits, but neither the next edit nor its retry can replace it.
+        await site.page.evaluate(() => {
+          const set = Storage.prototype.setItem;
+          Storage.prototype.setItem = function (key, value) {
+            if (this === sessionStorage && key === 'editor-pending-save') throw new DOMException('Full', 'QuotaExceededError');
+            set.call(this, key, value);
+          };
+        });
+        await site.editor.fill(newer);
+        if (!confirmed) await site.dropReply();
+        await site.button('Retry save').click();
+        if (confirmed) await site.saved();
+        else await site.says('The save could not be confirmed.');
+        await site.open();
+        assert.equal(await site.editor.inputValue(), confirmed ? newer : older);
+        if (confirmed) await site.saved();
+        else await site.says('A newer revision exists.');
+      });
+    }
+
     for (const [change, expected] of [['edit', 'Other device'], ['deletion', '']]) {
       await scenario(`a save confirmed on Help followed by an external ${change}`, async site => {
         await site.holdSuccess();
