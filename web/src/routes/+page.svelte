@@ -22,6 +22,7 @@
   let saveId = $state<string>(crypto.randomUUID());
   // Include the account key so the browser does not restore one account's typed text into another's page.
   const bodyField = $derived(data.account ? `body-${data.account}` : 'body');
+  const importField = $derived(data.account ? `file-${data.account}` : 'file');
   // The saves sent since the last confirmed one. A lost reply can leave any of them as the saved document.
   let sent = $derived(form?.sent ?? []);
   const draftBody = $derived(draft?.data === data ? draft.body : form?.body ?? savedDocument?.body ?? '');
@@ -185,7 +186,9 @@
     <form method="POST" enctype="multipart/form-data"
       action={savedDocument ? `/?/import&document=${savedDocument.id}` : '/?/import'}>
       <label for="import-file">Markdown or HTML file (up to 1 MB)</label>
-      <input id="import-file" name="file" type="file" aria-describedby="import-format-help" accept=".md,.markdown,.htm,.html" required />
+      {#key importField}
+        <input id="import-file" name={importField} type="file" aria-describedby="import-format-help" accept=".md,.markdown,.htm,.html" required />
+      {/key}
       <p id="import-format-help">HTML imports keep text, links, lists, and basic formatting. Markdown imports display raw HTML as text.</p>
       <input type="hidden" name="revision" value={savedDocument?.revision ?? ''} />
       <input type="hidden" name="account" value={data.account} />

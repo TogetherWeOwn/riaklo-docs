@@ -388,10 +388,10 @@ test('document permission matrix on built Workers with D1 and fake body storage'
       const current = await call(document, owner, 200);
       return current.text.match(/name="revision" value="([^"]+)"/)[1];
     };
-    const upload = (name, body, expected) => {
+    const upload = (name, body, expected, field = 'file') => {
       const form = new FormData();
       form.set('revision', expected);
-      form.set('file', new Blob([body]), name);
+      form.set(field, new Blob([body]), name);
       return form;
     };
     const importPath = `/?/import&document=${id}`;
@@ -705,6 +705,7 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     members.set('housemate', { apps: ['docs'], export_apps: ['docs'] });
     const housemate = await cookie('housemate');
     const fieldName = html => html.match(/<textarea[^>]*name="([^"]+)"/)?.[1];
+    const importFieldName = html => html.match(/<input[^>]*id="import-file"[^>]*name="([^"]+)"/)?.[1];
     const hiddenInputs = html => [...html.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)"/g)].map(match => match.slice(1));
     const openPage = (await call('/', await cookie('writer'), 200)).text;
     const secondWriterPage = (await call('/', await cookie('writer'), 200)).text;
@@ -714,11 +715,16 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     const writerAccount = Object.fromEntries(hidden).account;
     const housemateAccount = Object.fromEntries(hiddenInputs(housematePage)).account;
     const writerBodyField = fieldName(openPage);
+    const writerImportField = importFieldName(openPage);
     assert.equal(writerBodyField, `body-${writerAccount}`, 'Editor textarea name carries the signed-in account key');
     assert.equal(fieldName(secondWriterPage), writerBodyField, 'Same account keeps the same textarea name across sign-ins');
     assert.equal(fieldName(housematePage), `body-${housemateAccount}`, 'Second account gets its own textarea name');
     assert.notEqual(fieldName(housematePage), writerBodyField, 'Different accounts must not share a textarea name');
     assert.equal(fieldName(housemateReadOnlyPage), `body-${housemateAccount}`, 'Read-only editor keeps the account-scoped textarea name');
+    assert.equal(writerImportField, `file-${writerAccount}`, 'Import input name carries the expected suffix');
+    assert.equal(importFieldName(secondWriterPage), writerImportField, 'Import input name stays consistent for the same page key');
+    assert.equal(importFieldName(housematePage), `file-${housemateAccount}`, 'Import input name matches the second page key');
+    assert.notEqual(importFieldName(housematePage), writerImportField, 'Import input names differ across page keys');
     const draftText = 'Written by the first account';
     const written = { ...Object.fromEntries(hidden), revision: '', [writerBodyField]: draftText };
     const refused = await call('/?/save', housemate, 403, written);
@@ -727,6 +733,9 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     const imported = upload('notes.md', 'Imported by the first account', '');
     for (const [name, value] of hidden) imported.set(name, value);
     await call('/?/import', housemate, 403, imported);
+    const scopedDenied = upload('notes.md', 'Scoped upload', '', writerImportField);
+    for (const [name, value] of hidden) scopedDenied.set(name, value);
+    await call('/?/import', housemate, 403, scopedDenied);
     await call('/export?format=md', housemate, 404);
     await call('/?/save', await cookie('writer'), 303, written);
     assert.equal((await call('/export?format=md', await cookie('writer'), 200)).text, draftText,
@@ -747,6 +756,26 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     });
     assert.equal((await call('/export?format=md', await cookie('writer'), 200)).text, 'Legacy body fallback',
       'Legacy pages without the scoped field name still save');
+    const writerImportRev = (await call('/', await cookie('writer'), 200)).text.match(/name="revision" value="([^"]+)"/)?.[1];
+    assert.ok(writerImportRev, 'Import form exposes current revision');
+    const wrongFieldImport = upload('notes.md', 'Wrong field import', writerImportRev, `file-${housemateAccount}`);
+    wrongFieldImport.set('account', writerAccount);
+    await call('/?/import', await cookie('writer'), 400, wrongFieldImport);
+    const emptyScopedImport = new FormData();
+    emptyScopedImport.set('revision', writerImportRev);
+    emptyScopedImport.set('account', writerAccount);
+    emptyScopedImport.set(writerImportField, new File([], ''));
+    emptyScopedImport.set('file', new Blob(['Fallback file']), 'fallback.md');
+    await call('/?/import', await cookie('writer'), 400, emptyScopedImport);
+    const scopedImport = upload('notes.md', 'Scoped import body', writerImportRev, writerImportField);
+    scopedImport.set('account', writerAccount);
+    await call('/?/import', await cookie('writer'), 303, scopedImport);
+    assert.equal((await call('/export?format=md', await cookie('writer'), 200)).text, 'Scoped import body');
+    const legacyImportRev = (await call('/', await cookie('writer'), 200)).text.match(/name="revision" value="([^"]+)"/)?.[1];
+    const legacyImport = upload('legacy.md', 'Legacy import body', legacyImportRev);
+    legacyImport.set('account', writerAccount);
+    await call('/?/import', await cookie('writer'), 303, legacyImport);
+    assert.equal((await call('/export?format=md', await cookie('writer'), 200)).text, 'Legacy import body');
 
     await call('/?/save', member, 303, { body: 'Delete with in-flight save', revision: '' });
     const active = await db.prepare('SELECT id, revision FROM documents WHERE owner = ?').bind(ownerKey).first();
