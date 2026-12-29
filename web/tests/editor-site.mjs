@@ -14,7 +14,13 @@ import { unstable_splitSqlQuery } from 'wrangler';
 
 const lane = 'docsa11y';
 const localHost = 'ts-riaklo-' + lane + '-web.example.workers.dev';
-const readOnlyOrigin = 'https://ts-riaklo-' + lane + 'readonly-web.example.workers.dev';
+// Each switch serves the same members and documents from a site with these settings.
+const limits = {
+  readOnly: { bindings: { DOCS_READ_ONLY: 'true' } },
+  documentsOff: { serviceBindings: { DOCUMENTS: 'api-off' } },
+  siteOff: { bindings: { DOCS_TEST_ENABLED: 'false' } }
+};
+const limitedOrigin = limit => 'https://ts-riaklo-' + lane + limit.toLowerCase() + '-web.example.workers.dev';
 const issuer = 'https://ts-riaklo-' + lane + '-core.example.workers.dev';
 const storageOrigin = 'https://storage.example.test';
 const cookieName = '__Host-document-session';
@@ -101,13 +107,17 @@ async function localSite(origin, key, token, access) {
       }
     ]
   };
-  const [web] = options.workers;
-  options.workers.push({
-    ...web,
-    name: 'web-read-only',
-    routes: [readOnlyOrigin + '/*'],
-    bindings: { ...web.bindings, DOCS_ORIGIN: readOnlyOrigin, DOCS_READ_ONLY: 'true' }
-  });
+  const [web, documents] = options.workers;
+  options.workers.push({ ...documents, name: 'api-off', bindings: { ...documents.bindings, DOCS_TEST_ENABLED: 'false' } });
+  for (const [limit, { bindings, serviceBindings }] of Object.entries(limits)) {
+    options.workers.push({
+      ...web,
+      name: 'web-' + limit.toLowerCase(),
+      routes: [limitedOrigin(limit) + '/*'],
+      bindings: { ...web.bindings, DOCS_ORIGIN: limitedOrigin(limit), ...bindings },
+      serviceBindings: { ...web.serviceBindings, ...serviceBindings }
+    });
+  }
   const worker = new Miniflare(convertV4MiniflareOptions(options));
   try {
     const db = await worker.getD1Database('DOCUMENTS_DB', 'api');
@@ -116,6 +126,7 @@ async function localSite(origin, key, token, access) {
       await db.batch(statements.map(statement => db.prepare(statement)));
     }
     access.deleteDocument = () => db.prepare('DELETE FROM documents').run();
+    access.countDocuments = () => db.prepare('SELECT COUNT(*) AS count FROM documents').first('count');
     return worker;
   } catch (error) {
     await worker.dispose();
@@ -154,7 +165,7 @@ export async function withEditorSite(exercise) {
   assert.ok(typeof token === 'string' && token.length > 0, 'Missing synthetic core token');
   const server = hosted ? undefined : await localHttps();
   const origin = hosted ?? 'https://' + localHost + ':' + server.address().port;
-  const access = { readOnly: false, closing: false };
+  const access = { readOnly: false, documentsOff: false, siteOff: false, closing: false };
   let worker;
   let browser;
   try {
@@ -163,7 +174,8 @@ export async function withEditorSite(exercise) {
       // Serve native downloads over HTTPS and keep the app's origin and secure-cookie checks in use.
       server.on('request', async (request, outgoing) => {
         try {
-          const site = access.readOnly ? readOnlyOrigin : origin;
+          const limit = Object.keys(limits).find(name => access[name]);
+          const site = limit ? limitedOrigin(limit) : origin;
           const headers = { ...request.headers };
           if (headers.origin === origin) headers.origin = site;
           const response = await worker.dispatchFetch(site + request.url, {
