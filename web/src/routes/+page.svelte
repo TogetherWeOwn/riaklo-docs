@@ -135,7 +135,7 @@
           attempt = undefined;
           remember();
         }
-        if (result.type === 'success' && focused instanceof HTMLElement && focused.isConnected
+        if (head && focused instanceof HTMLElement && focused.isConnected
           && document.activeElement === document.body) focused.focus({ preventScroll: true });
         // The save button is gone, and copying the text comes next.
         if (unavailable) editor?.focus({ preventScroll: true });
@@ -196,9 +196,9 @@
       </div>
       {#if (deniedSave?.canExport ?? data.canExport) && (savedDocument || (form?.message && !unavailable))}
         <nav class="actions" aria-label="Export saved document">
-          {#each [['txt', 'text'], ['md', 'Markdown'], ['html', 'HTML']] as [extension, name]}
-            <a href={`/export?format=${extension}${exportLink}`} download={`document.${extension}`}>Export {name}</a>
-          {/each}
+          <a href={`/export?format=txt${exportLink}`} download="document.txt">Export text</a>
+          <a href={`/export?format=md${exportLink}`} download="document.md">Export Markdown</a>
+          <a href={`/export?format=html${exportLink}`} download="document.html">Export HTML</a>
         </nav>
       {/if}
     </form>
