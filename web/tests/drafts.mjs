@@ -66,15 +66,15 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
               const response = await send(...args);
               if (new URL(response.url).search.startsWith('?/save')) {
                 window.fetch = send;
+                window.saveResult = (await response.clone().json()).type;
                 await new Promise(resolve => { window.releaseSave = resolve; });
               }
               return response;
             };
           });
-          const reply = page.waitForResponse(response => isSave(new URL(response.url())));
           await button('Save changes').click();
-          assert.equal((await (await reply).json()).type, 'success');
           await page.waitForFunction(() => window.releaseSave !== undefined);
+          assert.equal(await page.evaluate(() => window.saveResult), 'success');
           await page.getByRole('link', { name: 'Help and FAQs' }).click();
           await editor.waitFor({ state: 'detached' });
         },
