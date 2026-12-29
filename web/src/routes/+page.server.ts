@@ -9,6 +9,9 @@ import type { Actions, PageServerLoad, RequestEvent } from './$types';
 export const load: PageServerLoad = async (event) => {
   const { requestId } = event.locals;
   if (!preview(event)) return { enabled: false, requestId };
+  // A page that answers a form keeps the address of its action. Going back to it or reloading it opens the editor.
+  const [first] = event.url.searchParams.keys();
+  if (first?.startsWith('/') && event.request.method !== 'POST') redirect(303, '/');
   switch (event.url.searchParams.get('signin')) {
     case 'paused':
       failRequest(event, 403, 'Sign-in stopped because new sign-ups are paused. Returning members can try again with their existing account.', 'signin');
@@ -35,7 +38,13 @@ export const load: PageServerLoad = async (event) => {
   }
   const frozen = !!member && readOnly(event);
   const canEdit = !!member?.canEdit && !frozen;
-  const document = member && !event.locals.skipDocument ? await readDocument(event, member.subject) : null;
+  const document = member && !event.locals.skipDocument
+    ? await readDocument(event, member.subject).catch((problem: unknown) => {
+      // Only a refused save renders this page for a POST. Its text must come back even if the document cannot be read.
+      if (event.request.method !== 'POST') throw problem;
+      return null;
+    })
+    : null;
   return {
     requestId,
     readOnlyMessage: frozen ? readOnlyMessage : undefined,
@@ -70,11 +79,9 @@ async function openedByOther(subject: string, account: unknown) {
 
 async function submit(event: RequestEvent, subject: string, draft: DocumentWrite, checkedAt: number) {
   try {
-    const response = await documentRequest(event, subject, { save: draft, checkedAt });
-    if (response.status === 404 && !event.url.searchParams.has('document')) failRequest(event, 404, 'Document unavailable.');
-    return response;
+    return await documentRequest(event, subject, { save: draft, checkedAt });
   } catch (problem) {
-    if (isHttpError(problem)) throw problem;
+    if (isHttpError(problem) && problem.status < 500) throw problem;
     return undefined;
   }
 }
@@ -131,13 +138,16 @@ export const actions: Actions = {
     const body = ((account ? form.get(`body-${account}`) : null) ?? form.get('body') ?? '').replaceAll('\r\n', '\n');
     // Empty when a browser put typed text back on a page that had opened a newer revision.
     const revision = form.get('revision') ?? '';
+    const target = event.url.searchParams.get('document') ?? '';
     const id = form.get('save') ?? '';
     const sent = [...new Set([...form.getAll('sent'), id])].filter(Boolean);
+    const switched = !!member && await openedByOther(member.subject, account);
     const draft = {
-      body, revision, sent, requestId: event.locals.requestId, retrySave: false, unavailable: false,
+      body, revision, target, sent, requestId: event.locals.requestId, retrySave: false, unavailable: false,
+      // The page may keep the text in this tab only for the account that typed it.
+      scope: member && account && !switched ? await draftScope(event) : undefined,
       deniedSave: undefined as typeof event.locals.deniedSave
     };
-    const switched = !!member && await openedByOther(member.subject, account);
     if (!member?.canEdit || switched) {
       event.locals.deniedSave = { signedIn: !!member, canExport: !switched && (member?.canExport ?? false) };
       const denied = { ...draft, deniedSave: event.locals.deniedSave };
@@ -162,7 +172,7 @@ export const actions: Actions = {
     const unavailable = () => {
       event.locals.skipDocument = true;
       return fail(403, {
-        ...draft, unavailable: true,
+        ...draft, target: '', unavailable: true,
         message: 'This document is no longer available. Copy your draft to keep your changes.'
       });
     };
@@ -180,7 +190,7 @@ export const actions: Actions = {
         redirect(303, '/');
       }
       const head = current?.revision ?? '';
-      if (!head && revision) return unavailable();
+      if (!head && (revision || target)) return unavailable();
       // The head is this page's own save, stored without a reply. The same text saved elsewhere has another ID.
       if (sent.includes(head)) response = await submit(event, member.subject, { body, revision: head, id }, checkedAt);
       else if (head !== revision) {
@@ -188,7 +198,7 @@ export const actions: Actions = {
       }
     }
     const status = response?.status;
-    if (status === 404) return unavailable();
+    if (status === 404 && target) return unavailable();
     if (status === 422) {
       return fail(422, { ...draft, message: 'The document has too many nested blocks. Simplify the document and try again.' });
     }
