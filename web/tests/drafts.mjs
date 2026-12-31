@@ -57,27 +57,32 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
           await button('Create document').click();
           await site.saved();
         },
-        // Let the Worker finish under the original sign-in, then hold its reply across a link click.
         async holdSuccess() {
           await site.createDocument();
           await editor.fill(older);
+          await site.holdThroughHelp('Save changes');
+        },
+        // Let the Worker finish under the original sign-in, then hold its reply across a link click.
+        async holdThroughHelp(action) {
           await page.evaluate(() => {
             const send = window.fetch;
             window.fetch = async (...args) => {
               const response = await send(...args);
               if (new URL(response.url).search.startsWith('?/save')) {
                 window.fetch = send;
-                window.saveResult = (await response.clone().json()).type;
+                window.saveResult = await response.clone().json();
                 await new Promise(resolve => { window.releaseSave = resolve; });
               }
               return response;
             };
           });
-          await button('Save changes').click();
+          await button(action).click();
           await page.waitForFunction(() => window.releaseSave !== undefined);
-          assert.equal(await page.evaluate(() => window.saveResult), 'success');
+          const result = await page.evaluate(() => window.saveResult);
+          assert.equal(result.type, 'success');
           await page.getByRole('link', { name: 'Help and FAQs' }).click();
           await editor.waitFor({ state: 'detached' });
+          return result;
         },
         async releaseSuccess() {
           await page.evaluate(() => window.releaseSave());
@@ -481,6 +486,52 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
         if (request.isNavigationRequest() || path === '/__data.json') reads.push(path);
       });
       return reads;
+    }
+
+    for (const creating of [true, false]) {
+      for (const mode of ['read-only', 'editable', 'later edit']) {
+        await scenario(`a confirmed ${creating ? 'creation' : 'update'} outgrows its fallback (${mode})`, async site => {
+          const { page, editor } = site;
+          if (!creating) await site.createDocument();
+          await editor.fill('old');
+          await site.dropSave();
+          await site.button(creating ? 'Create document' : 'Save changes').click();
+          await site.says('The save could not be confirmed.');
+          await fillStorage(site);
+          const text = 'x'.repeat(136);
+          await editor.fill(text);
+          const revision = await page.locator('input[name="save"]').inputValue();
+
+          // The return read sees the new head before the editor gets the save reply.
+          const ack = await site.holdThroughHelp(creating ? 'Retry creating document' : 'Retry save');
+          assert.ok(ack.data.includes(revision));
+          assert.equal((await storedDraft(site)).body, 'old');
+          access.readOnly = mode === 'read-only';
+          const reads = trackReads(page);
+          const read = page.waitForResponse(reply => new URL(reply.url()).pathname === '/__data.json');
+          await page.goBack();
+          const data = await (await read).text();
+          assert.ok(data.includes(revision) && data.includes(text));
+          await editor.waitFor();
+          await tabTo(page, editor);
+          if (mode === 'later edit') await editor.fill(text + '!');
+          await site.releaseSuccess();
+          await page.waitForFunction(() => sessionStorage.getItem('editor-pending-save') === null);
+
+          await assertFocused(editor);
+          assert.equal(await editor.isEditable(), !access.readOnly);
+          assert.equal(await editor.inputValue(), mode === 'later edit' ? text + '!' : text);
+          assert.equal(await page.locator('select[name="revision"]').inputValue(), revision);
+          assert.equal((await page.getByRole('alert').textContent()).trim(), '');
+          if (mode === 'later edit') await site.unsaved();
+          else await site.saved();
+          assert.deepEqual(reads, ['/__data.json']);
+          const link = page.getByRole('link', { name: 'Export text' });
+          const id = new URL(await link.getAttribute('href'), origin).searchParams.get('document');
+          assert.ok(id && ack.data.includes(id));
+          assert.equal((await downloadWithKeyboard(page, link, 'document.txt')).trim(), text);
+        });
+      }
     }
 
     for (const [storage, expected] of [

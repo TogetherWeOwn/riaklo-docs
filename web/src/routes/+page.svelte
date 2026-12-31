@@ -1,7 +1,7 @@
 <script module lang="ts">
   // Only the browser submits. This identity spans editor visits in the same tab, so even two
   // retries that couldn't replace the same stored copy have distinct owners.
-  let latestSubmission: { pending?: string } | undefined;
+  let latestSubmission: { pending?: string; id: string } | undefined;
   let lateSave = $state.raw<{ id: string; revision: string; scope?: string; creating: boolean }>();
 </script>
 
@@ -86,12 +86,17 @@
     }
     const pending = readPendingSave(data.draftScope);
     if (!pending) return;
-    if (savedDocument?.body === pending.body) {
+    // A retry can outgrow the stored copy. Its save ID still identifies the revision
+    // on the return read, but only for the exact copy that retry owns.
+    const submission = latestSubmission;
+    const owned = submission && submission.pending === JSON.stringify(pending);
+    const document = savedDocument;
+    if (document && (document.body === pending.body || (owned && document.revision === submission.id))) {
       // The save is confirmed, as if its reply had arrived. Text typed from here on is an ordinary edit.
-      confirmed = { data, document: savedDocument };
+      confirmed = { data, document };
       // An in-flight retry still needs this exact copy. A new edit starts with no sent IDs,
       // so keep the copy for its confirmation too if storage remains full.
-      if (latestSubmission?.pending === JSON.stringify(pending)) fallback = latestSubmission.pending;
+      if (owned) fallback = submission.pending;
       else forgetPendingSave();
       return;
     }
@@ -100,8 +105,8 @@
     // Nothing was sent, so this is only typed text and the page holds it again. While the member cannot edit, the stored
     // draft stays, because that may change soon.
     if (memberCanEdit && !sent.length && !pending.unavailable) return forgetPendingSave();
-    const gone = pending.unavailable || (pending.target && pending.target !== savedDocument?.id);
-    const retry = [pending.revision, ...sent].includes(savedDocument?.revision ?? '');
+    const gone = pending.unavailable || (pending.target && pending.target !== document?.id);
+    const retry = [pending.revision, ...sent].includes(document?.revision ?? '');
     const copy = 'Copy your draft to keep your changes.';
     if (gone) attempt = { ...pending, unavailable: true };
     saveRequestError = {
@@ -133,7 +138,7 @@
       sent: [...new Set([...formData.getAll('sent'), formData.get('save')].map(String))]
     };
     const pending = remember(body) ?? fallback;
-    const submission = { pending };
+    const submission = { pending, id: saveId };
     latestSubmission = submission;
     saveId = crypto.randomUUID();
     saveRequestError = undefined;
@@ -223,11 +228,11 @@
           <!-- Going back restores typed text on a page that opened the latest save. A restored select keeps the page from
             claiming that save: it returns to its old value, or to its first option when the page no longer has that value. -->
           <select name="revision" hidden>
-            <option value=""></option>
+            <option></option>
             <option value={revision} selected></option>
           </select>
           <select name="sent" hidden>
-            <option value={saveId} selected></option>
+            <option value={saveId}></option>
             {#if savedDocument}<option value={savedDocument.revision}></option>{/if}
           </select>
         {/key}
