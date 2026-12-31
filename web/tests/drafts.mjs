@@ -252,9 +252,10 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       }
     });
 
-    for (const full of [false, true]) {
-      await scenario(`late confirmation after repeated read-only navigation with ${full ? 'full' : 'available'} storage`, async site => {
-        if (full) await retryWithFullStorage(site);
+    for (const first of ['available', 'dropSave', 'dropReply']) {
+      const full = first !== 'available';
+      await scenario(`late confirmation after repeated read-only navigation with ${first}`, async site => {
+        if (full) await retryWithFullStorage(site, first);
         else {
           await site.createDocument();
           await site.editor.fill(newer);
@@ -271,7 +272,8 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
           access.readOnly = true;
           await site.throughHelpAndBack();
           await site.throughHelpAndBack();
-          await site.says('You cannot save right now.');
+          if (first === 'dropReply') await site.saved();
+          else await site.says('You cannot save right now.');
           release.resolve();
           await site.saved();
           assert.equal(await site.editor.inputValue(), newer);
@@ -409,10 +411,10 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       await site.hiddenFromNextMember();
     });
 
-    async function retryWithFullStorage(site) {
+    async function retryWithFullStorage(site, first = 'dropSave') {
       await site.createDocument();
       await site.editor.fill(older);
-      await site.dropSave();
+      await site[first]();
       await site.button('Save changes').click();
       await site.says('The save could not be confirmed.');
       // The last failed draft fits, but neither the next edit nor its retry can replace it.

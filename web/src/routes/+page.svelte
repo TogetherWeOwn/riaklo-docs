@@ -2,6 +2,7 @@
   // Only the browser submits. This counter spans editor visits in the same tab, so even two
   // retries that couldn't replace the same stored copy have distinct owners.
   let latestSubmission = 0;
+  let awaitingSave: string | undefined;
   let refreshReopenedEditor: (() => void) | undefined;
   let lateSave: { scope: string; revision: string; pending: string } | undefined;
 </script>
@@ -79,7 +80,7 @@
     if (savedDocument?.body === pending.body) {
       // The save is confirmed, as if its reply had arrived. Text typed from here on is an ordinary edit.
       confirmed = { data, document: savedDocument };
-      forgetPendingSave();
+      if (awaitingSave !== JSON.stringify(pending)) forgetPendingSave();
       return;
     }
     draft = { data, body: pending.body };
@@ -122,13 +123,16 @@
     };
     const submission = ++latestSubmission;
     const pending = remember(body);
+    awaitingSave = pending;
     saveId = crypto.randomUUID();
     saveRequestError = undefined;
     saving = true;
     return async ({ result, update }) => {
       // Only retire the exact entry held at submission, including the sign-in, save IDs and text.
       const head = result.type === 'success' && result.data?.savedHead as Omit<Document, 'body'>;
-      const retired = head && pending && submission === latestSubmission && forgetPendingSave(pending);
+      const latest = submission === latestSubmission;
+      if (latest) awaitingSave = undefined;
+      const retired = head && pending && latest && forgetPendingSave(pending);
       // A later page owns its own editor, including any save in progress.
       if (!editor || data !== submittedData) {
         if (head && retired && submittedScope && pending) {
