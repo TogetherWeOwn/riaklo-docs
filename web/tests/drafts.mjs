@@ -240,20 +240,25 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       assert.equal(await site.editor.inputValue(), newer);
     });
 
-    await scenario('an account switch clears the previous draft before Help', async site => {
-      await site.createDocument();
-      await site.editor.fill(older);
-      await site.dropSave();
-      await site.button('Save changes').click();
-      await site.says('The save could not be confirmed.');
-      await site.signIn('different-account');
-      await site.button('Retry save').click();
-      await site.says('A different account is signed in now.');
-      assert.equal(await site.editor.inputValue(), older, 'The original editor can still copy its text');
-      await site.page.getByRole('link', { name: 'Help and FAQs' }).click();
-      await site.editor.waitFor({ state: 'detached' });
-      assert.equal(await site.page.evaluate(() => sessionStorage.getItem('editor-pending-save')), null);
-    });
+    for (const native of [false, true]) {
+      await scenario(`an account switch clears the previous draft before Help after a ${native ? 'native' : 'enhanced'} retry`, async site => {
+        await site.createDocument();
+        await site.editor.fill(older);
+        await site.dropSave();
+        await site.button('Save changes').click();
+        await site.says('The save could not be confirmed.');
+        await site.signIn('different-account');
+        assert.ok(await site.page.evaluate(() => sessionStorage.getItem('editor-pending-save')));
+        if (native) await site.submitNative();
+        else await site.button('Retry save').click();
+        await site.says('A different account is signed in now.');
+        assert.equal(await site.editor.inputValue(), older, 'The original editor can still copy its text');
+        await site.page.waitForFunction(() => sessionStorage.getItem('editor-pending-save') === null);
+        await site.page.getByRole('link', { name: 'Help and FAQs' }).click();
+        await site.editor.waitFor({ state: 'detached' });
+        assert.equal(await site.page.evaluate(() => sessionStorage.getItem('editor-pending-save')), null);
+      });
+    }
 
     await scenario('a refusal after the member signed in again', async site => {
       await site.createDocument();
