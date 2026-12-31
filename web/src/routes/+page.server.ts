@@ -59,7 +59,7 @@ export const load: PageServerLoad = async (event) => {
   const scope = member ? await draftScope(event) : undefined;
   const [receipt, receiptScope, savedRevision] = (event.cookies.get(nativeSaveCookie) ?? '').split('.');
   const nativeSave = scope && scope === receiptScope && receipt === event.url.searchParams.get('saved')
-    && savedRevision === document?.revision ? receipt : undefined;
+    && savedRevision === document?.revision;
   if (nativeSave) event.cookies.delete(nativeSaveCookie, { path: '/' });
   return {
     requestId,
