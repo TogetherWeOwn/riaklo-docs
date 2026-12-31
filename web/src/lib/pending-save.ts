@@ -54,7 +54,10 @@ export function rememberPendingSave(scope: string | undefined, draft: PendingSav
       // if confirmed. Keep that exact copy until then, just as when the write succeeded.
       const previous = stored();
       const pending = JSON.parse(previous);
-      if (pending?.scope === scope && draft.sent.includes(pending.sent.at(-1))) return previous;
+      if (pending?.scope === scope && draft.sent.includes(pending.sent.at(-1))) {
+        if (Number.isFinite(pending.expires)) scheduleExpiry(previous, pending.expires);
+        return previous;
+      }
     }
   } catch {
     // An unreadable store does not block the save.

@@ -235,7 +235,7 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       const storedDraft = () => site.page.evaluate(key => sessionStorage.getItem(key), storageKey);
       assert.equal(JSON.parse(await storedDraft()).body, newer);
       await site.page.clock.fastForward(14 * 60 * 1000);
-      assert.ok(await storedDraft(), 'Help keeps a draft before its expiry');
+      assert.equal(JSON.parse(await storedDraft()).body, newer, 'Help keeps the same draft before its expiry');
       await site.page.clock.fastForward(2 * 60 * 1000);
       assert.equal(await storedDraft(), null, 'The expired draft clears without reopening the editor');
       await site.page.goBack();
