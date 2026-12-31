@@ -17,7 +17,7 @@
   const signedIn = $derived(deniedSave?.signedIn ?? data.signedIn);
   let saveRequestError = $state.raw<{ message: string; requestId?: string; retrySave: boolean; recovered?: boolean }>();
   // The save this page sent or recovered. Without one, the page can itself be the answer to a refused save.
-  let attempt = $state.raw<SaveAttempt>();
+  let attempt = $state.raw<SaveAttempt & { body?: string; expires?: number }>();
   const current = $derived<Partial<SaveAttempt>>(attempt ?? form ?? {});
   const unavailable = $derived(current.unavailable);
   const memberCanEdit = $derived(!deniedSave && data.canEdit);
@@ -46,12 +46,9 @@
   // A link replaces the editor. While saving, the editor is read-only and its exact draft is already
   // stored. Refreshing its expiry here would keep the reply from recognizing it.
   beforeNavigate(({ willUnload }) => {
-    const unchanged = attempt && 'body' in attempt && attempt.body === draftBody;
+    const unchanged = attempt?.body === draftBody;
     if (unchanged && (sent.length || !memberCanEdit || unavailable)) return;
-    if (edited && !saving && !willUnload) {
-      const expires = unchanged && attempt && 'expires' in attempt && typeof attempt.expires === 'number' ? attempt.expires : undefined;
-      remember(draftBody, expires);
-    }
+    if (edited && !saving && !willUnload) remember(draftBody, unchanged ? attempt?.expires : undefined);
   });
 
   afterNavigate(() => {
