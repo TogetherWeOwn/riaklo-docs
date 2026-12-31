@@ -6,6 +6,17 @@ import { failRequest, preview } from '#lib/server/platform.ts';
 import { readOnly, readOnlyMessage } from '#lib/server/release-controls.ts';
 import type { Actions, PageServerLoad, RequestEvent } from './$types';
 
+const nativeSaveCookie = '__Host-document-native-save';
+
+function confirmNativeSave(event: RequestEvent, scope: string | undefined, previousSave: string | undefined) {
+  if (!scope || !previousSave) redirect(303, '/');
+  const receipt = crypto.randomUUID();
+  event.cookies.set(nativeSaveCookie, [receipt, scope, previousSave].join('.'), {
+    path: '/', httpOnly: true, secure: true, sameSite: 'lax', maxAge: 60
+  });
+  redirect(303, '/?saved=' + receipt);
+}
+
 export const load: PageServerLoad = async (event) => {
   const { requestId } = event.locals;
   if (!preview(event)) return { enabled: false, requestId };
@@ -45,6 +56,11 @@ export const load: PageServerLoad = async (event) => {
       return null;
     })
     : null;
+  const scope = member ? await draftScope(event) : undefined;
+  const [receipt, receiptScope, previousSave] = (event.cookies.get(nativeSaveCookie) ?? '').split('.');
+  const nativeSave = scope && scope === receiptScope && receipt === event.url.searchParams.get('saved')
+    ? previousSave
+    : undefined;
   return {
     requestId,
     readOnlyMessage: frozen ? readOnlyMessage : undefined,
@@ -55,7 +71,8 @@ export const load: PageServerLoad = async (event) => {
     canDelete: canEdit && event.locals.env.DATA_LIFECYCLE_ENABLED === 'true',
     deletion: member ? event.url.searchParams.get('deletion') : null,
     canEdit,
-    draftScope: member ? await draftScope(event) : undefined,
+    draftScope: scope,
+    nativeSave,
     account: member ? await accountKey(member.subject) : undefined,
     canExport: member?.canExport ?? false,
     document
@@ -163,6 +180,7 @@ export const actions: Actions = {
       return fail(400, { ...draft, message: 'Reopen the saved document before editing.' });
     }
     const inline = form.get('confirmation') === 'inline';
+    const previousSave = sent.filter(save => save !== id).at(-1);
     const unconfirmed = () => {
       event.locals.skipDocument = true;
       return fail(503, { ...draft, retrySave: true, message: 'Save could not be confirmed. Try again or reopen the saved document.' });
@@ -187,7 +205,7 @@ export const actions: Actions = {
       // A dropped reply can leave the exact submitted text at the head, and browsers repeat some requests on their own.
       if (current?.body === body) {
         if (inline) return { savedHead: { id: current.id, revision: current.revision } };
-        redirect(303, '/');
+        confirmNativeSave(event, draft.scope, previousSave);
       }
       const head = current?.revision ?? '';
       if (!head && (revision || target)) return unavailable();
@@ -215,6 +233,6 @@ export const actions: Actions = {
       }
       return unconfirmed();
     }
-    redirect(303, '/');
+    confirmNativeSave(event, draft.scope, previousSave);
   }
 };

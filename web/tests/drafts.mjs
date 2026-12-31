@@ -225,6 +225,20 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       }
     }
 
+    await scenario('native confirmed save takes precedence over an older draft', async site => {
+      await site.createDocument();
+      await site.editor.fill(older);
+      await site.dropSave();
+      await site.button('Save changes').click();
+      await site.says('The save could not be confirmed.');
+      await site.editor.evaluate((element, value) => { element.value = value; }, newer);
+      await site.submitNative();
+      assert.equal(await site.editor.inputValue(), newer);
+      await site.page.reload();
+      await site.ready();
+      assert.equal(await site.editor.inputValue(), newer);
+    });
+
     await scenario('a link after a reload settled a lost reply', async site => {
       await site.createDocument();
       await site.editor.fill(older);
