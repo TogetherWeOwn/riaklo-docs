@@ -1,6 +1,6 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import errorPage from './src/error.html';
-import { clearConfirmedNativeDraft } from './src/lib/native-draft-confirmation';
+import { captureNativeDraft, clearConfirmedNativeDraft } from './src/lib/native-draft-confirmation';
 import { secureResponse } from 'suite-web-shell/edge-security';
 import { cleanSupportUrl } from 'suite-web-shell/support-navigation';
 import { previewEnabled, type WorkerEnv } from './src/lib/server/platform';
@@ -73,11 +73,13 @@ export default {
     const rewriter = new HTMLRewriter().on('[data-request-id]', {
       element(element) { element.setInnerContent(id); }
     });
-    if (html && response.ok && url.pathname === '/' && confirmedDraft && /^[A-Za-z0-9_-]+\.[a-f0-9-]{36}$/.test(confirmedDraft)) {
+    if (html && response.ok && url.pathname === '/') {
+      const confirmed = confirmedDraft && /^[A-Za-z0-9_-]+\.[a-f0-9-]{36}\.[a-f0-9-]{36}$/.test(confirmedDraft);
       rewriter.on('head', {
         element(element) {
-          element.append('<script nonce="' + nonce + '" data-confirmed-draft="' + confirmedDraft + '">'
-            + clearConfirmedNativeDraft + '</script>', { html: true });
+          const attribute = confirmed ? ' data-confirmed-draft="' + confirmedDraft + '"' : '';
+          const script = confirmed ? clearConfirmedNativeDraft + captureNativeDraft : captureNativeDraft;
+          element.append('<script nonce="' + nonce + '"' + attribute + '>' + script + '</script>', { html: true });
         }
       });
     }
