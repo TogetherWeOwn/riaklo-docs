@@ -25,7 +25,8 @@
   const savedDocument = $derived(deniedSave || unavailable ? null : confirmed?.data === data ? confirmed.document : data.document);
   let draft = $state.raw<{ data: PageProps['data']; body: string }>();
   let editor = $state.raw<HTMLTextAreaElement>();
-  let saving = $state(false);
+  let inFlight = $state.raw<{ entry: string | undefined }>();
+  const saving = $derived(!!inFlight);
   let saveId = $state.raw<string>(crypto.randomUUID());
   // Include the account key so the browser does not restore one account's typed text into another's page.
   function field(name: string) {
@@ -53,9 +54,13 @@
     if (sent.length) remember(body);
   }
 
-  // A full tab can still hold an older attempt. Leave an in-flight save's exact copy for its reply.
+  // Space may have freed up since submit. A late success owns the replacement if it fits.
   beforeNavigate(({ willUnload }) => {
-    if (!willUnload && canEdit && !saving && (deadline?.retryWrite || (edited && !sent.length))) remember();
+    if (willUnload || !canEdit) return;
+    if (deadline?.retryWrite || (edited && !sent.length)) {
+      const entry = remember();
+      if (inFlight && entry) inFlight.entry = entry;
+    }
   });
 
   afterNavigate(() => {
@@ -63,7 +68,7 @@
     saveRequestError = undefined;
     attempt = undefined;
     deadline = undefined;
-    saving = false;
+    inFlight = undefined;
     // While the site is off, the page does not know whose draft it is. The draft waits.
     if (!data.enabled) return;
     // This page answers a refused save and shows the text it was sent, so a stored draft is older.
@@ -118,14 +123,14 @@
       sent: [...new Set([...formData.getAll('sent'), formData.get('save')].map(String))]
     };
     const submission = ++latestSubmission;
-    const pending = remember(body);
+    const pending = { entry: remember(body) };
     saveId = crypto.randomUUID();
     saveRequestError = undefined;
-    saving = true;
+    inFlight = pending;
     return async ({ result, update }) => {
-      // Only retire the exact entry held at submission, including the sign-in, save IDs and text.
+      // Only retire this submission's exact entry, including the sign-in, save IDs and text.
       const head = result.type === 'success' && result.data?.savedHead as Omit<Document, 'body'>;
-      if (head && pending && submission === latestSubmission) forgetPendingSave(pending);
+      if (head && pending.entry && submission === latestSubmission) forgetPendingSave(pending.entry);
       // A later page owns its own editor, including any save in progress.
       if (!editor || data !== submittedData) return;
       try {
@@ -159,7 +164,7 @@
         // The save button is gone, and copying the text comes next.
         if (unavailable) editor?.focus({ preventScroll: true });
       } finally {
-        if (data === submittedData) saving = false;
+        if (data === submittedData) inFlight = undefined;
       }
     };
   };

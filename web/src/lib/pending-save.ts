@@ -31,17 +31,19 @@ function stored() {
   return sessionStorage.getItem(key) ?? 'null';
 }
 
-// Persist wall time for reloads. Within the page the monotonic deadline can only move
-// earlier, so correcting the clock after cleanup cannot revive the text on retry.
-export function draftDeadline(expires = Date.now() + lifetime) {
-  let end = performance.now() + lifetime;
+// timeOrigin puts each page's monotonic clock on the same timeline across navigation.
+// Keep the wall deadline too, since the monotonic clock can pause during sleep.
+const elapsed = () => performance.now() + performance.timeOrigin;
+
+export function draftDeadline(expires = Date.now() + lifetime, end = elapsed() + lifetime) {
   return {
     expires,
+    end,
     retryWrite: false,
     remaining() {
-      const now = performance.now();
-      end = Math.min(end, now + (expires - Date.now()));
-      return end - now;
+      const now = elapsed();
+      this.end = Math.min(this.end, now + Math.min(lifetime, expires - Date.now()));
+      return this.end - now;
     }
   };
 }
@@ -79,7 +81,7 @@ export function forgetPendingSave(expected?: string) {
 export function rememberPendingSave(scope: string | undefined, draft: PendingSave, deadline: Deadline) {
   if (!scope || deadline.remaining() <= 0) return;
   try {
-    const value = JSON.stringify({ ...draft, scope, expires: deadline.expires });
+    const value = JSON.stringify({ ...draft, scope, expires: deadline.expires, end: deadline.end });
     try {
       sessionStorage.setItem(key, value);
       deadline.retryWrite = false;
@@ -92,7 +94,7 @@ export function rememberPendingSave(scope: string | undefined, draft: PendingSav
       const previous = stored();
       const pending = JSON.parse(previous);
       if (pending?.scope === scope && draft.sent.includes(pending.sent.at(-1))) {
-        if (Number.isFinite(pending.expires)) scheduleExpiry(previous, draftDeadline(pending.expires), deadline);
+        if (Number.isFinite(pending.expires)) scheduleExpiry(previous, draftDeadline(pending.expires, pending.end), deadline);
         return previous;
       }
     }
@@ -105,12 +107,14 @@ export function readPendingSave(scope: string | undefined): (PendingSave & { dea
   try {
     const snapshot = stored();
     const value = JSON.parse(snapshot);
-    if (scope && value?.scope === scope && Number.isFinite(value.expires) && value.expires > Date.now()
+    if (scope && value?.scope === scope && Number.isFinite(value.expires)
       && typeof value.revision === 'string' && typeof value.body === 'string'
       && Array.isArray(value.sent)) {
-      value.deadline = draftDeadline(value.expires);
-      scheduleExpiry(snapshot, value.deadline);
-      return value;
+      value.deadline = draftDeadline(value.expires, value.end);
+      if (value.deadline.remaining() > 0) {
+        scheduleExpiry(snapshot, value.deadline);
+        return value;
+      }
     }
   } catch {
     // Fall through and discard an unreadable draft.

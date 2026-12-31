@@ -272,7 +272,8 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       for (const [link, navigate] of [['Help', site => site.throughHelpAndBack()], ['Reopen', reopen]]) {
         await scenario(`a longer edit survives ${link} after quota frees up (${loss})`, async site => {
           const original = await editAtQuota(site, loss);
-          const latestExpiry = await site.page.evaluate(() => Date.now() + 15 * 60 * 1000);
+          const [latestExpiry, latestEnd] = await site.page.evaluate(() =>
+            [Date.now(), performance.timeOrigin + performance.now()].map(now => now + 15 * 60 * 1000));
           await freeSpace(site);
           await site.page.clock.fastForward(10 * 60 * 1000);
           await navigate(site);
@@ -280,7 +281,8 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
           assert.ok(await site.editor.inputValue() === longer, 'The latest edit returns');
           const retry = await storedDraft(site);
           assert.ok(retry.expires >= original.expires && retry.expires <= latestExpiry);
-          assert.deepEqual(retry, { ...original, body: longer, expires: retry.expires });
+          assert.ok(retry.end >= original.end && retry.end <= latestEnd);
+          assert.deepEqual(retry, { ...original, body: longer, expires: retry.expires, end: retry.end });
           await site.throughHelpAndBack();
           assert.deepEqual(await storedDraft(site), retry);
           await site.says('Your previous save was interrupted.');
@@ -303,6 +305,84 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       await site.throughHelpAndBack();
       assert.equal(await site.editor.inputValue(), older);
       assert.deepEqual(await storedDraft(site), original);
+    });
+
+    for (const outcome of ['interrupted', 'still full', 'confirmed']) {
+      await scenario(`Help during a retry at quota (${outcome})`, async site => {
+        const original = await editAtQuota(site);
+        const latestExpiry = await site.page.evaluate(() => Date.now() + 15 * 60 * 1000);
+        await site.page.clock.fastForward(10 * 60 * 1000);
+        const release = Promise.withResolvers();
+        await site.page.route(isSave, async route => {
+          await release.promise;
+          if (outcome === 'confirmed') await route.continue();
+          else await route.abort('failed');
+        }, { times: 1 });
+        const request = site.page.waitForRequest(request => isSave(new URL(request.url())));
+        await site.button('Retry save').click();
+        const retry = await request;
+        assert.deepEqual(await storedDraft(site), original);
+        if (outcome !== 'still full') await freeSpace(site);
+        await visitHelp(site);
+        if (outcome === 'confirmed') {
+          release.resolve();
+          const reply = await retry.response();
+          assert.equal((await reply.json()).type, 'success');
+          await site.page.waitForFunction(() => !sessionStorage.getItem('editor-pending-save'));
+          await site.page.goBack();
+          await site.saved();
+          assert.ok(await site.editor.inputValue() === longer);
+        } else {
+          const failed = site.page.waitForEvent('requestfailed', request => request === retry);
+          release.resolve();
+          await failed;
+          await site.page.goBack();
+          await site.says('Your previous save was interrupted.');
+          const retained = await storedDraft(site);
+          assert.equal(await site.editor.inputValue(), retained.body);
+          if (outcome === 'still full') return assert.deepEqual(retained, original);
+          assert.ok(retained.body === longer, `Expected the latest edit, got "${retained.body.slice(0, 20)}"`);
+          assert.ok(retained.expires <= latestExpiry);
+          assert.ok(retained.sent.includes(original.sent.at(-1)));
+          assert.ok(retained.sent.length > original.sent.length);
+        }
+      });
+    }
+
+    await scenario('returning from Help after a clock rollback keeps the elapsed deadline', async site => {
+      await interruptSave(site);
+      await site.page.clock.fastForward(10 * 60 * 1000);
+      const now = await site.page.evaluate(() => Date.now());
+      await site.page.clock.setSystemTime(now - 10 * 60 * 1000);
+      await site.throughHelpAndBack();
+      assert.equal(await site.editor.inputValue(), older);
+      await site.page.clock.fastForward(6 * 60 * 1000);
+      assert.equal(await storedDraft(site), null);
+      await site.page.reload();
+      await site.ready();
+      assert.equal(await site.editor.inputValue(), 'First version');
+    });
+
+    await scenario('retries and refreshed Help keep a restored edit on its original deadline', async site => {
+      await interruptSave(site);
+      await site.editor.fill(newer);
+      await site.page.clock.fastForward(10 * 60 * 1000);
+      const now = await site.page.evaluate(() => Date.now());
+      await site.page.clock.setSystemTime(now - 10 * 60 * 1000);
+      await site.page.reload();
+      await site.says('Your previous save was interrupted.');
+      assert.equal(await site.editor.inputValue(), newer);
+      for (let i = 0; i < 2; i++) {
+        await site.dropSave();
+        await site.button('Retry save').click();
+        await site.says('The save could not be confirmed.');
+      }
+      await visitHelp(site);
+      await site.page.reload();
+      await site.page.clock.fastForward(4 * 60 * 1000);
+      assert.equal((await storedDraft(site)).body, newer);
+      await site.page.clock.fastForward(2 * 60 * 1000);
+      assert.equal(await storedDraft(site), null);
     });
 
     for (const expiry of ['16 minutes', 'a clock correction']) {
