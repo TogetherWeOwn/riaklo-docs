@@ -16,6 +16,7 @@ export interface SaveAttempt {
 /** The newest text the member typed, with the save it still needs. A tab stores one. */
 interface PendingSave extends SaveAttempt {
   body: string;
+  snapshotId?: string;
 }
 
 function stored() {
@@ -33,7 +34,7 @@ export function forgetPendingSave(expected?: string) {
 export function rememberPendingSave(scope: string | undefined, draft: PendingSave) {
   if (!scope) return;
   try {
-    const value = JSON.stringify({ ...draft, scope, expires: Date.now() + lifetime });
+    const value = JSON.stringify({ ...draft, scope, expires: Date.now() + lifetime, snapshotId: crypto.randomUUID() });
     try {
       sessionStorage.setItem(key, value);
       return value;

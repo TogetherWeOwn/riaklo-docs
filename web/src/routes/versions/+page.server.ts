@@ -70,9 +70,10 @@ export const actions: Actions = {
     const destination = `/?document=${saved.id}`;
     if (form.get('confirmation') === 'enhanced') redirect(303, destination);
     const scope = await draftScope(event);
-    if (!scope) redirect(303, destination);
+    const snapshot = form.get('draft-snapshot');
+    if (!scope || !snapshot || !uuid.test(snapshot)) redirect(303, destination);
     const receipt = crypto.randomUUID();
-    event.cookies.set('__Host-document-restore-' + receipt, [scope, revision, saved.revision].join('.'), {
+    event.cookies.set('__Host-document-restore-' + receipt, [scope, saved.id, revision, saved.revision, snapshot].join('.'), {
       path: '/', httpOnly: true, secure: true, sameSite: 'lax', maxAge: 15 * 60
     });
     redirect(303, destination + '&restored=' + receipt);

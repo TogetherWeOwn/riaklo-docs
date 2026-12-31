@@ -1,5 +1,6 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import errorPage from './src/error.html';
+import { captureRestoreDraft } from './src/lib/native-restore-confirmation';
 import { secureResponse } from 'suite-web-shell/edge-security';
 import { cleanSupportUrl } from 'suite-web-shell/support-navigation';
 import { previewEnabled, type WorkerEnv } from './src/lib/server/platform';
@@ -70,6 +71,13 @@ export default {
     const rewriter = new HTMLRewriter().on('[data-request-id]', {
       element(element) { element.setInnerContent(id); }
     });
+    if (html && response.ok && url.pathname === '/versions') {
+      rewriter.on('head', {
+        element(element) {
+          element.append('<script nonce="' + nonce + '">' + captureRestoreDraft + '</script>', { html: true });
+        }
+      });
+    }
     const token = env.CF_WEB_ANALYTICS_TOKEN;
     if (token && /^[a-f\d]{32}$/i.test(token)) {
       rewriter.on('body', {
