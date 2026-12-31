@@ -12,11 +12,12 @@
     if (restoring) return cancel();
     restoring = true;
     const head = data.head;
+    const destination = back;
     const pending = pendingSaveForDocument(data.draftScope, head.id);
     return async ({ result, update }) => {
       try {
+        if (result.type === 'redirect' && result.location === destination && pending) forgetPendingSave(pending);
         if (!formElement.isConnected || data.head !== head) return;
-        if (result.type === 'redirect' && pending) forgetPendingSave(pending);
         await update();
       } finally {
         restoring = false;

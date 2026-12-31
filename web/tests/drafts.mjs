@@ -255,6 +255,13 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
         await site.saved();
         await site.open();
         await site.page.getByRole('link', { name: 'Version history' }).click();
+        if (leave) {
+          await site.page.getByRole('banner').getByRole('link').click();
+          await site.editor.waitFor();
+          await site.ready();
+          await site.editor.fill(newer);
+          await site.page.goBack();
+        }
         const select = site.page.locator('select[name="restore"]');
         const version = await select.locator('option').nth(1).getAttribute('value');
         await select.selectOption(version);
@@ -275,16 +282,16 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
           });
           await started.promise;
           if (leave) {
-            await site.page.getByRole('banner').getByRole('link').click();
-            await site.page.waitForURL(origin + '/');
+            await site.page.getByRole('link', { name: 'Help and FAQs' }).click();
+            await site.page.waitForURL(origin + '/support');
           }
           release.resolve();
           assert.equal((await response).status(), 200);
-          if (!leave) await site.page.waitForURL(url => url.searchParams.has('document'));
+          if (!leave) await site.page.waitForURL(url => url.pathname === '/' && url.searchParams.has('document'));
           await site.ready();
           assert.equal(requests, 1, 'Only one restore reaches the server');
           if (leave) {
-            assert.equal(site.page.url(), origin + '/', 'The late response leaves navigation alone');
+            assert.equal(site.page.url(), origin + '/support', 'The late response leaves navigation alone');
             await site.open();
           }
           assert.equal(await site.editor.inputValue(), 'First version');
