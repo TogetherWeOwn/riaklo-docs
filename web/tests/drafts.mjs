@@ -276,6 +276,23 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       assert.equal(await site.editor.inputValue(), newer);
     });
 
+    await scenario('a native save preserves a copy-only draft for a deleted document', async site => {
+      await site.createDocument();
+      await site.editor.fill(older);
+      await access.deleteDocument();
+      await site.button('Save changes').click();
+      await site.copyOnly(older);
+      const scripts = '**/_app/**/*.js';
+      await site.page.route(scripts, route => route.abort());
+      await site.open();
+      await site.editor.fill(newer);
+      await site.page.unroute(scripts);
+      await site.submitNative();
+      await site.says('This document is no longer available. Copy your draft to keep your changes.');
+      assert.equal(await site.editor.inputValue(), older);
+      assert.equal(await access.countDocuments(), 1);
+    });
+
     await scenario('a link after a reload settled a lost reply', async site => {
       await site.createDocument();
       await site.editor.fill(older);

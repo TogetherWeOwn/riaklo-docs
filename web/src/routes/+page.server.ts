@@ -58,9 +58,8 @@ export const load: PageServerLoad = async (event) => {
     : null;
   const scope = member ? await draftScope(event) : undefined;
   const [receipt, receiptScope, savedRevision] = (event.cookies.get(nativeSaveCookie) ?? '').split('.');
-  const nativeSave = scope && scope === receiptScope && receipt === event.url.searchParams.get('saved')
-    && savedRevision === document?.revision;
-  if (nativeSave) event.cookies.delete(nativeSaveCookie, { path: '/' });
+  const confirmedReceipt = scope && scope === receiptScope && receipt === event.url.searchParams.get('saved');
+  if (confirmedReceipt) event.cookies.delete(nativeSaveCookie, { path: '/' });
   return {
     requestId,
     readOnlyMessage: frozen ? readOnlyMessage : undefined,
@@ -72,7 +71,7 @@ export const load: PageServerLoad = async (event) => {
     deletion: member ? event.url.searchParams.get('deletion') : null,
     canEdit,
     draftScope: scope,
-    nativeSave,
+    nativeSave: confirmedReceipt && savedRevision === document?.revision,
     account: member ? await accountKey(member.subject) : undefined,
     canExport: member?.canExport ?? false,
     document
