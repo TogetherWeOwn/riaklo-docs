@@ -249,7 +249,7 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       assert.equal(await site.editor.inputValue(), newer);
       const receiptUrl = site.page.url();
       assert.ok(new URL(receiptUrl).searchParams.has('saved'));
-      assert.ok(!(await site.context.cookies()).some(cookie => cookie.name === '__Host-document-native-save'));
+      assert.ok(!(await site.context.cookies()).some(cookie => cookie.name.startsWith('__Host-document-native-save-')));
       await site.editor.fill('A new draft after confirmation');
       await site.dropSave();
       await site.button('Save changes').click();
@@ -276,6 +276,23 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       assert.equal(await site.editor.inputValue(), newer);
     });
 
+    await scenario('a native confirmation clears an older draft when editor scripts fail', async site => {
+      await site.createDocument();
+      await site.editor.fill(older);
+      await site.dropSave();
+      await site.button('Save changes').click();
+      await site.says('The save could not be confirmed.');
+      const scripts = '**/_app/**/*.js';
+      await site.page.route(scripts, route => route.abort());
+      await site.editor.evaluate((element, value) => { element.value = value; }, newer);
+      await site.submitNative();
+      assert.equal(await site.page.evaluate(() => sessionStorage.getItem('editor-pending-save')), null);
+      await site.page.unroute(scripts);
+      await site.page.reload();
+      await site.ready();
+      assert.equal(await site.editor.inputValue(), newer);
+    });
+
     await scenario('a native save preserves a copy-only draft for a deleted document', async site => {
       await site.createDocument();
       await site.editor.fill(older);
@@ -291,6 +308,44 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       await site.says('This document is no longer available. Copy your draft to keep your changes.');
       assert.equal(await site.editor.inputValue(), older);
       assert.equal(await access.countDocuments(), 1);
+    });
+
+    await scenario('two tabs can read their own native save confirmations', async site => {
+      await site.createDocument();
+      await site.editor.fill(older);
+      await site.dropSave();
+      await site.button('Save changes').click();
+      await site.says('The save could not be confirmed.');
+      const snapshot = await site.page.evaluate(() => sessionStorage.getItem('editor-pending-save'));
+      const other = await site.context.newPage();
+      try {
+        await other.goto(origin);
+        await other.waitForLoadState('networkidle');
+        await other.evaluate(value => sessionStorage.setItem('editor-pending-save', value), snapshot);
+        const confirm = /[?&]saved=/;
+        const proceed = Promise.withResolvers();
+        await site.page.route(confirm, async route => { await proceed.promise; await route.continue(); });
+        await other.route(confirm, async route => { await proceed.promise; await route.continue(); });
+        const otherEditor = other.getByRole('textbox', { name: 'Document Markdown' });
+        await site.editor.evaluate((element, value) => { element.value = value; }, newer);
+        await otherEditor.evaluate((element, value) => { element.value = value; }, newer);
+        const firstReceipt = site.page.waitForRequest(request => confirm.test(request.url()), { timeout: 10_000 });
+        const first = site.submitNative();
+        try {
+          await firstReceipt;
+          const secondReceipt = other.waitForRequest(request => confirm.test(request.url()), { timeout: 10_000 });
+          await other.locator('form[action^="/?/save"]').evaluate(form => form.submit());
+          await secondReceipt;
+        } finally {
+          proceed.resolve();
+        }
+        await Promise.all([first, other.waitForURL(confirm)]);
+        await other.waitForLoadState('networkidle');
+        assert.equal(await site.editor.inputValue(), newer);
+        assert.equal(await otherEditor.inputValue(), newer);
+      } finally {
+        await other.close();
+      }
     });
 
     await scenario('a link after a reload settled a lost reply', async site => {

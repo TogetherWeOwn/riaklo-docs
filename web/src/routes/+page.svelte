@@ -62,12 +62,9 @@
       else forgetPendingSave();
       return;
     }
-    const nativeSave = data.nativeSave;
-    if (nativeSave) data.nativeSave = false;
     const pending = readPendingSave(data.draftScope);
     if (!pending) return;
-    if (savedDocument && !pending.unavailable && (savedDocument.body === pending.body
-      || (nativeSave && (pending.target ? pending.target === savedDocument.id : !pending.revision)))) {
+    if (savedDocument?.body === pending.body) {
       // The save is confirmed, as if its reply had arrived. Text typed from here on is an ordinary edit.
       confirmed = { data, document: savedDocument };
       forgetPendingSave();

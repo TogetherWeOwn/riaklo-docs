@@ -8,13 +8,14 @@ import type { Actions, PageServerLoad, RequestEvent } from './$types';
 
 const nativeSaveCookie = '__Host-document-native-save';
 
-function confirmNativeSave(event: RequestEvent, scope: string | undefined, revision: string) {
+function confirmNativeSave(event: RequestEvent, scope: string | undefined, document: { id: string; revision: string }) {
   if (!scope) redirect(303, '/');
   const receipt = crypto.randomUUID();
-  event.cookies.set(nativeSaveCookie, [receipt, scope, revision].join('.'), {
-    path: '/', httpOnly: true, secure: true, sameSite: 'lax', maxAge: 60
+  event.cookies.set(nativeSaveCookie + '-' + receipt, [scope, document.revision].join('.'), {
+    path: '/', httpOnly: true, secure: true, sameSite: 'lax', maxAge: 15 * 60
   });
-  redirect(303, '/?saved=' + receipt);
+  const params = new URLSearchParams({ document: document.id, saved: receipt });
+  redirect(303, '/?' + params);
 }
 
 export const load: PageServerLoad = async (event) => {
@@ -57,9 +58,16 @@ export const load: PageServerLoad = async (event) => {
     })
     : null;
   const scope = member ? await draftScope(event) : undefined;
-  const [receipt, receiptScope, savedRevision] = (event.cookies.get(nativeSaveCookie) ?? '').split('.');
-  const confirmedReceipt = scope && scope === receiptScope && receipt === event.url.searchParams.get('saved');
-  if (confirmedReceipt) event.cookies.delete(nativeSaveCookie, { path: '/' });
+  const receipt = event.url.searchParams.get('saved');
+  const cookie = isUuid(receipt) ? nativeSaveCookie + '-' + receipt : undefined;
+  const [receiptScope, savedRevision] = (cookie ? event.cookies.get(cookie) ?? '' : '').split('.');
+  const confirmedReceipt = cookie && scope && scope === receiptScope;
+  if (cookie && confirmedReceipt) {
+    event.cookies.delete(cookie, { path: '/' });
+    if (document && savedRevision === document.revision) {
+      event.setHeaders({ 'x-native-draft-confirmation': scope + '.' + document.id });
+    }
+  }
   return {
     requestId,
     readOnlyMessage: frozen ? readOnlyMessage : undefined,
@@ -71,7 +79,6 @@ export const load: PageServerLoad = async (event) => {
     deletion: member ? event.url.searchParams.get('deletion') : null,
     canEdit,
     draftScope: scope,
-    nativeSave: confirmedReceipt && savedRevision === document?.revision,
     account: member ? await accountKey(member.subject) : undefined,
     canExport: member?.canExport ?? false,
     document
@@ -203,7 +210,7 @@ export const actions: Actions = {
       // A dropped reply can leave the exact submitted text at the head, and browsers repeat some requests on their own.
       if (current?.body === body) {
         if (inline) return { savedHead: { id: current.id, revision: current.revision } };
-        confirmNativeSave(event, draft.scope, current.revision);
+        confirmNativeSave(event, draft.scope, current);
       }
       const head = current?.revision ?? '';
       if (!head && (revision || target)) return unavailable();
@@ -225,6 +232,6 @@ export const actions: Actions = {
     const stored = await response.json().catch(() => null) as { id?: unknown; revision?: unknown } | null;
     if (!isUuid(stored?.id) || !isUuid(stored?.revision)) return unconfirmed();
     if (inline) return { savedHead: { id: stored.id, revision: stored.revision } };
-    confirmNativeSave(event, draft.scope, stored.revision);
+    confirmNativeSave(event, draft.scope, { id: stored.id, revision: stored.revision });
   }
 };
