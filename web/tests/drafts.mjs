@@ -324,8 +324,12 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
         await other.evaluate(value => sessionStorage.setItem('editor-pending-save', value), snapshot);
         const confirm = /[?&]saved=/;
         const proceed = Promise.withResolvers();
-        await site.page.route(confirm, async route => { await proceed.promise; await route.continue(); });
-        await other.route(confirm, async route => { await proceed.promise; await route.continue(); });
+        let held = 0;
+        access.beforeRequest = async url => {
+          if (!confirm.test(url)) return;
+          held++;
+          await proceed.promise;
+        };
         const otherEditor = other.getByRole('textbox', { name: 'Document Markdown' });
         await site.editor.evaluate((element, value) => { element.value = value; }, newer);
         await otherEditor.evaluate((element, value) => { element.value = value; }, newer);
@@ -340,10 +344,57 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
           proceed.resolve();
         }
         await Promise.all([first, other.waitForURL(confirm)]);
+        assert.equal(held, 2, 'Both receipt requests overlapped before reaching the Worker');
         await other.waitForLoadState('networkidle');
         assert.equal(await site.editor.inputValue(), newer);
         assert.equal(await otherEditor.inputValue(), newer);
       } finally {
+        access.beforeRequest = undefined;
+        await other.close();
+      }
+    });
+
+    await scenario('one unused native receipt cannot delete a newer or unrelated draft', async site => {
+      await site.createDocument();
+      await site.editor.fill(older);
+      await site.dropSave();
+      await site.button('Save changes').click();
+      await site.says('The save could not be confirmed.');
+      const original = await site.page.evaluate(() => sessionStorage.getItem('editor-pending-save'));
+      const other = await site.context.newPage();
+      const confirmation = Promise.withResolvers();
+      try {
+        await other.goto(origin);
+        await other.evaluate(value => sessionStorage.setItem('editor-pending-save', value), original);
+        access.beforeRequest = url => {
+          if (!new URL(url, origin).searchParams.has('saved')) return;
+          confirmation.resolve(new URL(url, origin).href);
+          return false;
+        };
+        await site.editor.evaluate((element, value) => { element.value = value; }, newer);
+        await site.page.locator('form[action^="/?/save"]').evaluate(form => form.submit());
+        const receiptUrl = await confirmation.promise;
+        access.beforeRequest = undefined;
+        await site.open();
+        await site.editor.fill('A new draft after the interrupted redirect');
+        await site.dropSave();
+        await site.button('Save changes').click();
+        await site.says('The save could not be confirmed.');
+
+        const arrivals = Promise.withResolvers();
+        let held = 0;
+        access.beforeRequest = url => {
+          if (new URL(url, origin).href !== receiptUrl) return;
+          if (++held === 2) arrivals.resolve();
+          return arrivals.promise;
+        };
+        await Promise.all([site.page.goto(receiptUrl), other.goto(receiptUrl)]);
+        await Promise.all([site.ready(), other.waitForLoadState('networkidle')]);
+        assert.equal(held, 2);
+        assert.equal(await site.editor.inputValue(), 'A new draft after the interrupted redirect');
+        assert.equal(await other.getByRole('textbox', { name: 'Document Markdown' }).inputValue(), newer);
+      } finally {
+        access.beforeRequest = undefined;
         await other.close();
       }
     });
