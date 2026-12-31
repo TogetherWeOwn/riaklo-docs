@@ -6,7 +6,7 @@
 
 <script lang="ts">
   import { enhance, type SubmitFunction } from '$app/forms';
-  import { afterNavigate, beforeNavigate } from '$app/navigation';
+  import { afterNavigate, beforeNavigate, invalidateAll } from '$app/navigation';
   import { forgetPendingSave, readPendingSave, rememberPendingSave, type SaveAttempt } from '#lib/pending-save.ts';
   import type { Document } from '#lib/server/document.ts';
   import type { PageProps } from './$types';
@@ -100,6 +100,7 @@
     if (saving || !canEdit) return cancel();
     const body = String(formData.get(field('body')) ?? '').replaceAll('\r\n', '\n');
     const submittedData = data;
+    const submittedScope = form?.scope ?? data.draftScope;
     formData.set('confirmation', 'inline');
     attempt = {
       revision: String(formData.get('revision') ?? ''),
@@ -116,7 +117,20 @@
       const head = result.type === 'success' && result.data?.savedHead as Omit<Document, 'body'>;
       if (head && pending && submission === latestSubmission) forgetPendingSave(pending);
       // A later page owns its own editor, including any save in progress.
-      if (!editor || data !== submittedData) return;
+      if (!editor) return;
+      if (data !== submittedData) {
+        const recovered = attempt;
+        if (head && recovered?.sent.includes(head.revision) && data.readOnlyMessage && !saving
+          && submittedScope && data.draftScope === submittedScope) {
+          await invalidateAll();
+          if (editor && attempt === recovered && data.draftScope === submittedScope) {
+            draft = undefined;
+            attempt = undefined;
+            saveRequestError = undefined;
+          }
+        }
+        return;
+      }
       try {
         if (result.type === 'error') {
           const requestId = result.error?.requestId;

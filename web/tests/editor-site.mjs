@@ -98,6 +98,7 @@ async function localSite(origin, key, token, access) {
           const url = new URL(request.url);
           assert.equal(url.origin, storageOrigin);
           if (request.method === 'PUT') {
+            await access.beforePut?.();
             bodies.set(url.pathname, await request.arrayBuffer());
             return new Response(null, { status: 200 });
           }
