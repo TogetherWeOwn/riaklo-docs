@@ -71,7 +71,7 @@ export default {
     const rewriter = new HTMLRewriter().on('[data-request-id]', {
       element(element) { element.setInnerContent(id); }
     });
-    if (html && response.ok && url.pathname === '/support') {
+    if (html && response.ok && ['/support', '/support/export', '/support/report'].includes(url.pathname)) {
       rewriter.on('head', {
         element(element) {
           element.append('<script nonce="' + nonce + '">' + helpDraftExpiry + '</script>', { html: true });

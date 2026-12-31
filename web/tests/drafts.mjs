@@ -289,6 +289,29 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       assert.equal(await site.page.evaluate(() => sessionStorage.getItem('editor-pending-save')), null);
     });
 
+    for (const link of ['Help and FAQs', 'Export help', 'Report a problem', 'Reopen saved document']) {
+      await scenario(`an interrupted draft expires on its original deadline through ${link}`, async site => {
+        await site.createDocument();
+        await site.page.clock.install();
+        await site.editor.fill(newer);
+        await site.dropSave();
+        await site.button('Save changes').click();
+        await site.says('The save could not be confirmed.');
+        await site.page.clock.fastForward(10 * 60 * 1000);
+        await site.page.getByRole('link', { name: link }).click();
+        if (link === 'Reopen saved document') {
+          await site.editor.waitFor();
+          await site.ready();
+          await site.page.getByRole('link', { name: 'Help and FAQs' }).click();
+        }
+        await site.editor.waitFor({ state: 'detached' });
+        await site.page.reload();
+        await site.ready();
+        await site.page.clock.fastForward(6 * 60 * 1000);
+        assert.equal(await site.page.evaluate(() => sessionStorage.getItem('editor-pending-save')), null);
+      });
+    }
+
     await scenario('a link after a reload settled a lost reply', async site => {
       await site.createDocument();
       await site.editor.fill(older);

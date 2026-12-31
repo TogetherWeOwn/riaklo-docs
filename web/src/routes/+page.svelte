@@ -43,12 +43,18 @@
     return rememberPendingSave(form?.scope ?? data.draftScope, { revision, target, sent, unavailable, body }, expires);
   }
 
+  function preserveDeadline() {
+    const pending = readPendingSave(form?.scope ?? data.draftScope);
+    const expires = pending?.body === draftBody ? pending.expires : attempt?.body === draftBody ? attempt.expires : undefined;
+    remember(draftBody, expires);
+  }
+
   // A link replaces the editor. While saving, the editor is read-only and its exact draft is already
   // stored. Refreshing its expiry here would keep the reply from recognizing it.
   beforeNavigate(({ willUnload }) => {
     const unchanged = attempt?.body === draftBody;
     if (unchanged && (sent.length || !memberCanEdit || unavailable)) return;
-    if (edited && !saving && !willUnload) remember(draftBody, unchanged ? attempt?.expires : undefined);
+    if (edited && !saving && !willUnload) preserveDeadline();
   });
 
   afterNavigate(() => {
@@ -94,7 +100,7 @@
   // The connection can still be down, so text without a confirmed save goes along to the reopened page.
   // That page compares it with the saved document. Its own link then discards it.
   function reopen() {
-    if (saveError?.retrySave && !saveRequestError?.recovered) remember();
+    if (saveError?.retrySave && !saveRequestError?.recovered) preserveDeadline();
     else forgetPendingSave();
   }
 

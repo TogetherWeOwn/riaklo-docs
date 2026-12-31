@@ -17,6 +17,7 @@ export interface SaveAttempt {
 /** The newest text the member typed, with the save it still needs. A tab stores one. */
 interface PendingSave extends SaveAttempt {
   body: string;
+  expires?: number;
 }
 
 function stored() {
