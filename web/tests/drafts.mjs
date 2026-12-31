@@ -226,11 +226,11 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
     }
 
     const storedDraft = site => site.page.evaluate(() => JSON.parse(sessionStorage.getItem('editor-pending-save')));
-    async function interruptSave(site) {
+    async function interruptSave(site, loss = 'dropSave') {
       await site.createDocument();
       await site.page.clock.install();
       await site.editor.fill(older);
-      await site.dropSave();
+      await site[loss]();
       await site.button('Save changes').click();
       await site.says('The save could not be confirmed.');
       const pending = await storedDraft(site);
@@ -241,6 +241,88 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
     async function visitHelp(site) {
       await site.page.getByRole('link', { name: 'Help and FAQs' }).click();
       await site.editor.waitFor({ state: 'detached' });
+    }
+
+    const longer = 'Latest edit '.repeat(700);
+    async function editAtQuota(site, loss) {
+      await interruptSave(site, loss);
+      const original = await storedDraft(site);
+      // Leave less than one block free, so Chromium cannot fit the longer replacement.
+      const error = await site.page.evaluate(() => {
+        const block = 'x'.repeat(8192);
+        try {
+          for (let i = 0; i < 2048; i++) sessionStorage.setItem('filler' + i, block);
+        } catch (error) {
+          return error.name;
+        }
+      });
+      assert.equal(error, 'QuotaExceededError');
+      await site.editor.fill(longer);
+      assert.equal(await site.editor.inputValue(), longer);
+      assert.deepEqual(await storedDraft(site), original);
+      return original;
+    }
+
+    const freeSpace = site => site.page.evaluate(() => {
+      sessionStorage.removeItem('filler0');
+      sessionStorage.removeItem('filler1');
+    });
+    const reopen = site => site.page.getByRole('link', { name: 'Reopen saved document' }).click();
+    for (const loss of ['dropSave', 'dropReply']) {
+      for (const [link, navigate] of [['Help', site => site.throughHelpAndBack()], ['Reopen', reopen]]) {
+        await scenario(`a longer edit survives ${link} after quota frees up (${loss})`, async site => {
+          const original = await editAtQuota(site, loss);
+          const latestExpiry = await site.page.evaluate(() => Date.now() + 15 * 60 * 1000);
+          await freeSpace(site);
+          await site.page.clock.fastForward(10 * 60 * 1000);
+          await navigate(site);
+          await site.ready();
+          assert.ok(await site.editor.inputValue() === longer, 'The latest edit returns');
+          const retry = await storedDraft(site);
+          assert.ok(retry.expires >= original.expires && retry.expires <= latestExpiry);
+          assert.deepEqual(retry, { ...original, body: longer, expires: retry.expires });
+          await site.throughHelpAndBack();
+          assert.deepEqual(await storedDraft(site), retry);
+          await site.says('Your previous save was interrupted.');
+          if (loss === 'dropReply') await reopen(site);
+          else {
+            await visitHelp(site);
+            await site.page.clock.fastForward(6 * 60 * 1000);
+            assert.equal(await storedDraft(site), null);
+            await site.page.goBack();
+          }
+          await site.ready();
+          assert.equal(await site.editor.inputValue(), loss === 'dropReply' ? older : 'First version');
+          assert.equal(await storedDraft(site), null);
+        });
+      }
+    }
+
+    await scenario('Help keeps the last fitting attempt while quota stays full', async site => {
+      const original = await editAtQuota(site);
+      await site.throughHelpAndBack();
+      assert.equal(await site.editor.inputValue(), older);
+      assert.deepEqual(await storedDraft(site), original);
+    });
+
+    for (const expiry of ['16 minutes', 'a clock correction']) {
+      await scenario(`freeing quota after ${expiry} cannot revive a failed edit`, async site => {
+        await editAtQuota(site);
+        const now = await site.page.evaluate(() => Date.now());
+        if (expiry === '16 minutes') await site.page.clock.fastForward(16 * 60 * 1000);
+        else {
+          await site.page.clock.setSystemTime(now + 16 * 60 * 1000);
+          await site.page.evaluate(() => window.dispatchEvent(new Event('focus')));
+          await site.page.clock.setSystemTime(now);
+        }
+        assert.equal(await storedDraft(site), null);
+        await freeSpace(site);
+        await visitHelp(site);
+        assert.equal(await storedDraft(site), null);
+        await site.page.goBack();
+        await site.ready();
+        assert.equal(await site.editor.inputValue(), 'First version');
+      });
     }
 
     await scenario('Help cannot revive an expired interrupted save', async site => {

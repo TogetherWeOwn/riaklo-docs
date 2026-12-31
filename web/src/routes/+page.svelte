@@ -53,9 +53,9 @@
     if (sent.length) remember(body);
   }
 
-  // Only unsent text needs storing on a link. An interrupted save already follows each edit.
+  // A full tab can still hold an older attempt. Leave an in-flight save's exact copy for its reply.
   beforeNavigate(({ willUnload }) => {
-    if (edited && canEdit && !sent.length && !willUnload) remember();
+    if (!willUnload && canEdit && !saving && (deadline?.retryWrite || (edited && !sent.length))) remember();
   });
 
   afterNavigate(() => {
@@ -104,6 +104,7 @@
   // That page compares it with the saved document. Its own link then discards it.
   function reopen() {
     if (!saveError?.retrySave || saveRequestError?.recovered) forgetPendingSave();
+    else if (deadline?.retryWrite) remember();
   }
 
   const save: SubmitFunction = ({ formData, cancel }) => {
@@ -189,7 +190,6 @@
     {#if signedIn || form?.message}
       <form method="POST" action={documentAction('save', target)} aria-labelledby="doc" {@attach node => enhance(node, save).destroy}>
         <label for="text">Document Markdown</label>
-        <!-- Until a save is confirmed, the stored copy follows the typed text, so it is never older than what the member saw. -->
         <textarea bind:this={editor} id="text" name={field('body')} rows="16" spellcheck="true" readonly={!canEdit || saving}
           bind:value={() => draftBody, edit}></textarea>
         <input type="hidden" name="save" value={saveId} />

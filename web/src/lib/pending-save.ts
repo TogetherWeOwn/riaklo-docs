@@ -37,6 +37,7 @@ export function draftDeadline(expires = Date.now() + lifetime) {
   let end = performance.now() + lifetime;
   return {
     expires,
+    retryWrite: false,
     remaining() {
       const now = performance.now();
       end = Math.min(end, now + (expires - Date.now()));
@@ -47,9 +48,11 @@ export function draftDeadline(expires = Date.now() + lifetime) {
 
 type Deadline = ReturnType<typeof draftDeadline>;
 
-function scheduleExpiry(value: string, deadline: Deadline) {
+function scheduleExpiry(value: string, deadline: Deadline, live?: Deadline) {
   checkExpiry = function check() {
     clearTimeout(expiryTimer);
+    // A clock jump observed while cleaning up the fallback also counts for the edit that didn't fit.
+    live?.remaining();
     const remaining = deadline.remaining();
     // Check periodically for a forward clock jump even if the tab stays active.
     if (remaining > 0) expiryTimer = setTimeout(check, Math.min(remaining, 60_000));
@@ -79,15 +82,17 @@ export function rememberPendingSave(scope: string | undefined, draft: PendingSav
     const value = JSON.stringify({ ...draft, scope, expires: deadline.expires });
     try {
       sessionStorage.setItem(key, value);
+      deadline.retryWrite = false;
       scheduleExpiry(value, deadline);
       return value;
     } catch {
+      deadline.retryWrite = true;
       // When the retry doesn't fit, it still supersedes the last stored attempt in this sign-in
       // if confirmed. Keep that exact copy until then, just as when the write succeeded.
       const previous = stored();
       const pending = JSON.parse(previous);
       if (pending?.scope === scope && draft.sent.includes(pending.sent.at(-1))) {
-        if (Number.isFinite(pending.expires)) scheduleExpiry(previous, draftDeadline(pending.expires));
+        if (Number.isFinite(pending.expires)) scheduleExpiry(previous, draftDeadline(pending.expires), deadline);
         return previous;
       }
     }
