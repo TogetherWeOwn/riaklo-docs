@@ -225,6 +225,28 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       }
     }
 
+    await scenario('restore after Back from an unsaved editor', async site => {
+      await site.createDocument();
+      await site.editor.fill(older);
+      await site.button('Save changes').click();
+      await site.saved();
+      await site.open();
+      // Put history behind the editor in the tab's browser history.
+      await site.page.getByRole('link', { name: 'Version history' }).click();
+      await site.page.getByRole('banner').getByRole('link').click();
+      await site.editor.waitFor();
+      await site.ready();
+      await site.editor.fill(newer);
+      await site.page.goBack();
+      await site.page.locator('select[name="restore"]').waitFor();
+      const version = await site.page.locator('select[name="restore"] option').nth(1).getAttribute('value');
+      await site.page.locator('select[name="restore"]').selectOption(version);
+      await site.button('Restore as a new save').click();
+      await site.editor.waitFor();
+      await site.ready();
+      assert.equal(await site.editor.inputValue(), 'First version');
+    });
+
     await scenario('a link after a reload settled a lost reply', async site => {
       await site.createDocument();
       await site.editor.fill(older);

@@ -49,6 +49,16 @@ export function rememberPendingSave(scope: string | undefined, draft: PendingSav
   }
 }
 
+export function pendingSaveForDocument(scope: string | undefined, target: string) {
+  try {
+    const value = stored();
+    const draft = JSON.parse(value);
+    if (scope && draft?.scope === scope && draft.target === target) return value;
+  } catch {
+    // Restore can proceed when tab storage is unavailable.
+  }
+}
+
 export function readPendingSave(scope: string | undefined): PendingSave | undefined {
   try {
     const value = JSON.parse(stored());

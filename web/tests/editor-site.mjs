@@ -89,7 +89,7 @@ async function localSite(origin, key, token, access) {
         ],
         compatibilityDate,
         bindings: {
-          DOCS_TEST_ENABLED: 'true', CORE_ISSUER: issuer, TEST_LANE: lane,
+          DOCS_TEST_ENABLED: 'true', CORE_ISSUER: issuer, TEST_LANE: lane, REVISION_COMPACTION_ENABLED: 'true',
           KOFRA_ENDPOINT: storageOrigin, KOFRA_REGION: 'test', KOFRA_BUCKET: 'fixture',
           KOFRA_ACCESS_KEY_ID: 'fixture-id', KOFRA_SECRET_ACCESS_KEY: 'fixture-key'
         },

@@ -1,9 +1,19 @@
 <script lang="ts">
+  import { enhance, type SubmitFunction } from '$app/forms';
+  import { forgetPendingSave, pendingSaveForDocument } from '#lib/pending-save.ts';
   import type { PageProps } from './$types';
 
   let { data }: PageProps = $props();
   const back = $derived(`/?document=${data.head.id}`);
   const restore = $derived(`/versions?/restore&document=${data.head.id}`);
+
+  const restoreVersion: SubmitFunction = () => {
+    const pending = pendingSaveForDocument(data.draftScope, data.head.id);
+    return async ({ result, update }) => {
+      if (result.type === 'redirect' && pending) forgetPendingSave(pending);
+      await update();
+    };
+  };
 </script>
 
 <svelte:head><title>Version history · {data.appName}</title></svelte:head>
@@ -16,7 +26,7 @@
 {#if data.versions.length === 0}
   <p>No earlier versions are available.</p>
 {:else if data.canRestore}
-  <form method="POST" action={restore}>
+  <form method="POST" action={restore} use:enhance={restoreVersion}>
     <input type="hidden" name="revision" value={data.head.revision} />
     <label for="version">Version (UTC)</label>
     <select id="version" name="restore" aria-describedby="version-timestamp" required>
@@ -27,6 +37,7 @@
         </option>
       {/each}
     </select>
+    <p>Restoring replaces any unsaved changes to this document in this tab.</p>
     <button type="submit">Restore as a new save</button>
   </form>
 {:else}

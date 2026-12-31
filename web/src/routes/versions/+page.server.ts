@@ -1,5 +1,5 @@
 import { isHttpError, redirect } from '@sveltejs/kit';
-import { documentMember } from '#lib/server/account.ts';
+import { documentMember, draftScope } from '#lib/server/account.ts';
 import { documentRequest } from '#lib/server/document.ts';
 import { readEditorForm } from '#lib/server/form.ts';
 import { failRequest, preview } from '#lib/server/platform.ts';
@@ -38,7 +38,7 @@ export const load: PageServerLoad = async (event) => {
       || !Number.isSafeInteger(version.saved_at) || !Number.isFinite(new Date(version.saved_at * 1000).getTime()))) {
     failRequest(event, 503, unavailable);
   }
-  return { ...history, canRestore: member.canEdit && !readOnly(event) };
+  return { ...history, draftScope: await draftScope(event), canRestore: member.canEdit && !readOnly(event) };
 };
 
 export const actions: Actions = {
