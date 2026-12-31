@@ -2,13 +2,12 @@
   // Only the browser submits. This counter spans editor visits in the same tab, so even two
   // retries that couldn't replace the same stored copy have distinct owners.
   let latestSubmission = 0;
-  let refreshReopenedEditor: ((scope: string, revision: string) => Promise<void>) | undefined;
+  let refreshReopenedEditor: ((scope: string, revision: string) => void) | undefined;
 </script>
 
 <script lang="ts">
-  import { onMount } from 'svelte';
   import { enhance, type SubmitFunction } from '$app/forms';
-  import { afterNavigate, beforeNavigate, invalidateAll } from '$app/navigation';
+  import { afterNavigate, beforeNavigate } from '$app/navigation';
   import { forgetPendingSave, readPendingSave, rememberPendingSave, type SaveAttempt } from '#lib/pending-save.ts';
   import type { Document } from '#lib/server/document.ts';
   import type { PageProps } from './$types';
@@ -56,6 +55,7 @@
     saveRequestError = undefined;
     attempt = undefined;
     saving = false;
+    refreshReopenedEditor = undefined;
     // While the site is off, the page does not know whose draft it is. The draft waits.
     if (!data.enabled) return;
     // This page answers a refused save and shows the text it was sent, so a stored draft is older.
@@ -80,6 +80,11 @@
     const gone = pending.unavailable || (pending.target && pending.target !== savedDocument?.id);
     const retry = [pending.revision, ...sent].includes(savedDocument?.revision ?? '');
     const copy = 'Copy your draft to keep your changes.';
+    if (data.readOnlyMessage && sent.length) {
+      refreshReopenedEditor = (scope, revision) => {
+        if (editor && data.draftScope === scope && attempt === pending && sent.includes(revision)) location.reload();
+      };
+    }
     if (gone) attempt = { ...pending, unavailable: true };
     saveRequestError = {
       retrySave: retry,
@@ -88,23 +93,6 @@
         : gone ? `This document is no longer available. ${copy}`
         : retry ? 'Your previous save was interrupted. Retry to save. Reopening discards your draft.'
         : 'A newer revision exists. Copy your draft, then reopen and retry.'
-    };
-  });
-
-  onMount(() => {
-    const refresh = async (scope: string, revision: string) => {
-      const recovered = attempt;
-      if (!recovered?.sent.includes(revision) || !data.readOnlyMessage || saving || data.draftScope !== scope) return;
-      await invalidateAll();
-      if (editor && attempt === recovered && data.draftScope === scope) {
-        draft = undefined;
-        attempt = undefined;
-        saveRequestError = undefined;
-      }
-    };
-    refreshReopenedEditor = refresh;
-    return () => {
-      if (refreshReopenedEditor === refresh) refreshReopenedEditor = undefined;
     };
   });
 
@@ -137,7 +125,7 @@
       if (head && pending && submission === latestSubmission) forgetPendingSave(pending);
       // A later page owns its own editor, including any save in progress.
       if (!editor || data !== submittedData) {
-        if (head && submittedScope) await refreshReopenedEditor?.(submittedScope, head.revision);
+        if (head && submittedScope) refreshReopenedEditor?.(submittedScope, head.revision);
         return;
       }
       try {
@@ -226,9 +214,9 @@
       </div>
       {#if (deniedSave?.canExport ?? data.canExport) && (savedDocument || (form?.message && !unavailable))}
         <nav class="actions" aria-label="Export saved document">
-          <a href={`/export?format=txt${exportLink}`} download="document.txt">Export text</a>
-          <a href={`/export?format=md${exportLink}`} download="document.md">Export Markdown</a>
-          <a href={`/export?format=html${exportLink}`} download="document.html">Export HTML</a>
+          <a href={`/export?format=txt${exportLink}`} download>Export text</a>
+          <a href={`/export?format=md${exportLink}`} download>Export Markdown</a>
+          <a href={`/export?format=html${exportLink}`} download>Export HTML</a>
         </nav>
       {/if}
     </form>
@@ -249,10 +237,10 @@
       {#if edited || saveError}<p>Save your changes or reopen the saved document before importing.</p>{/if}
     </form>
   {/if}
-  {#if data.deletion === 'requested'}
-    <p role="status">Deletion was requested and may take a few minutes.</p>
-  {:else if data.deletion === 'complete'}
-    <p role="status">Saved document deleted.</p>
+  {#if data.deletion === 'requested' || data.deletion === 'complete'}
+    <p role="status">{data.deletion === 'requested'
+      ? 'Deletion was requested and may take a few minutes.'
+      : 'Saved document deleted.'}</p>
   {/if}
   {#if savedDocument && data.canViewVersions && !edited && !saving && !saveError}
     <p><a href={`/versions?document=${savedDocument.id}`}>Version history</a></p>
