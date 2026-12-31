@@ -45,7 +45,8 @@ export function rememberPendingSave(scope: string | undefined, draft: PendingSav
       // if confirmed. Keep that exact copy until then, just as when the write succeeded.
       const previous = stored();
       const pending = JSON.parse(previous);
-      if (pending?.scope === scope && draft.sent.includes(pending.sent.at(-1))) return previous;
+      // An empty slot also has to match on confirmation if even the first write didn't fit.
+      if (pending === null || (pending.scope === scope && draft.sent.includes(pending.sent.at(-1)))) return previous;
     }
   } catch {
     // An unreadable store does not block the save.

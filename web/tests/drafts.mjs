@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { assertFocused, tabTo } from './a11y-site.mjs';
 import { withEditorSite } from './editor-site.mjs';
 
 const older = 'Older text';
@@ -37,14 +38,14 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
         },
         saved: () => page.getByRole('status').filter({ hasText: /^Saved$/ }).waitFor(),
         unsaved: () => page.getByRole('status').filter({ hasText: /^Unsaved changes$/ }).waitFor(),
-        async saveElsewhere(text) {
+        async saveElsewhere(text, action = 'Save changes') {
           const device = await browser.newContext({ ignoreHTTPSErrors, javaScriptEnabled: false });
           try {
             await signInAs(device, member);
             const other = await device.newPage();
             await other.goto(origin);
             await other.getByRole('textbox', { name: 'Document Markdown' }).fill(text);
-            await other.getByRole('button', { name: 'Save changes', exact: true }).click();
+            await other.getByRole('button', { name: action, exact: true }).click();
             await other.getByRole('status').filter({ hasText: /^Saved$/ }).waitFor();
             assert.equal(await other.getByRole('textbox', { name: 'Document Markdown' }).inputValue(), text);
           } finally {
@@ -459,14 +460,8 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
     const storedDraft = site => site.page.evaluate(() => JSON.parse(sessionStorage.getItem('editor-pending-save')));
     const finalText = 'C'.repeat(100);
 
-    // A reached the server, but the tab still has its unconfirmed draft. Exhaust Chromium's
-    // real quota, leaving less than 64 characters free for the next edit and its save IDs.
-    async function failEditWithFullStorage(site, timing) {
-      await site.createDocument();
-      await site.editor.fill(older);
-      await site.dropReply();
-      await site.button('Save changes').click();
-      await site.says('The save could not be confirmed.');
+    // Exhaust Chromium's real quota, leaving less than 64 characters free.
+    async function fillStorage(site) {
       await site.page.evaluate(() => {
         for (let size = 1024 * 1024; size >= 32; size /= 8) {
           const block = 'x'.repeat(size);
@@ -477,6 +472,89 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
           }
         }
       });
+    }
+
+    for (const timing of ['on Help', 'after returning']) {
+      await scenario(`a confirmation ${timing} leaves a different read-only document with identical text alone`, async site => {
+        await site.holdSuccess();
+        const { target } = await storedDraft(site);
+        if (timing === 'on Help') await site.releaseSuccess();
+        await access.deleteDocument();
+        await site.saveElsewhere(older, 'Create document');
+        access.readOnly = true;
+        const reads = [];
+        site.page.on('request', request => {
+          const path = new URL(request.url()).pathname;
+          if (request.isNavigationRequest() || path === '/__data.json') reads.push(path);
+        });
+        await site.page.goBack();
+        await site.ready();
+        await site.saved();
+        const link = site.page.getByRole('link', { name: 'Export text' });
+        const id = new URL(await link.getAttribute('href'), origin).searchParams.get('document');
+        assert.ok(id && id !== target);
+        assert.equal(await site.editor.isEditable(), false);
+        await tabTo(site.page, site.editor);
+        if (timing === 'after returning') await site.releaseSuccess();
+        await site.page.waitForFunction(() => sessionStorage.getItem('editor-pending-save') === null);
+        await site.ready();
+        assert.equal(await site.editor.inputValue(), older);
+        await assertFocused(site.editor);
+        assert.deepEqual(reads, ['/__data.json'], 'Only the return from Help should read the document');
+      });
+    }
+
+    for (const retries of [0, 2]) {
+      await scenario(`a confirmation with no space for the first pending save after ${retries} failures`, async site => {
+        await site.createDocument();
+        await fillStorage(site);
+        await site.editor.fill(older);
+        for (let i = 0; i < retries; i++) {
+          await site.dropSave();
+          await site.button(i ? 'Retry save' : 'Save changes').click();
+          await site.says('The save could not be confirmed.');
+          assert.equal(await storedDraft(site), null);
+        }
+        if (retries) await site.editor.fill(newer);
+        const put = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        access.beforePut = () => {
+          put.resolve();
+          return release.promise;
+        };
+        try {
+          const reply = site.page.waitForResponse(response => isSave(new URL(response.url())));
+          await site.button(retries ? 'Retry save' : 'Save changes').click();
+          await put.promise;
+          assert.equal(await storedDraft(site), null);
+          access.readOnly = true;
+          await site.throughHelpAndBack();
+          await site.saved();
+          assert.equal(await site.editor.inputValue(), 'First version');
+          await tabTo(site.page, site.editor);
+          release.resolve();
+          assert.equal((await (await reply).json()).type, 'success');
+          const expected = retries ? newer : older;
+          await site.page.waitForFunction(text => document.querySelector('textarea')?.value === text, expected);
+          await site.saved();
+          assert.equal(await site.editor.inputValue(), expected);
+          assert.equal(await site.editor.isEditable(), false);
+          await assertFocused(site.editor);
+        } finally {
+          release.resolve();
+          access.beforePut = undefined;
+        }
+      });
+    }
+
+    // A reached the server, but the tab still has its unconfirmed draft.
+    async function failEditWithFullStorage(site, timing) {
+      await site.createDocument();
+      await site.editor.fill(older);
+      await site.dropReply();
+      await site.button('Save changes').click();
+      await site.says('The save could not be confirmed.');
+      await fillStorage(site);
       await site.editor.fill('B'.repeat(100));
       await holdRetryThroughHelp(site);
       await site.saved();

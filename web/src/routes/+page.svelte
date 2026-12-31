@@ -2,13 +2,12 @@
   // Only the browser submits. This identity spans editor visits in the same tab, so even two
   // retries that couldn't replace the same stored copy have distinct owners.
   let latestSubmission: { pending?: string } | undefined;
-  let refreshReopenedEditor: (() => void) | undefined;
-  let lateSave: { revision: string; pending: string } | undefined;
+  let lateSave = $state.raw<{ id: string; revision: string; scope?: string }>();
 </script>
 
 <script lang="ts">
   import { enhance, type SubmitFunction } from '$app/forms';
-  import { afterNavigate, beforeNavigate } from '$app/navigation';
+  import { afterNavigate, beforeNavigate, refreshAll } from '$app/navigation';
   import { forgetPendingSave, readPendingSave, rememberPendingSave, type SaveAttempt } from '#lib/pending-save.ts';
   import type { Document } from '#lib/server/document.ts';
   import type { PageProps } from './$types';
@@ -46,20 +45,34 @@
     return rememberPendingSave(form?.scope ?? data.draftScope, { revision, target, sent, unavailable, body });
   }
 
-  // A link replaces the editor. While saving, the editor is read-only and its exact draft is already
-  // stored. Refreshing its expiry here would keep the reply from recognizing it.
+  // Don't refresh the expiry of a stored draft while its reply still needs to recognize it.
   beforeNavigate(({ willUnload }) => {
     if (data.readOnlyMessage && attempt?.body === draftBody) return;
     if (edited && !saving && !willUnload) remember();
   });
 
-  afterNavigate(() => {
-    // These belong to the page before this one. The new page has its own saved document and revision.
+  function resetAttempt() {
     saveRequestError = undefined;
     attempt = undefined;
     fallback = undefined;
     saving = false;
-    refreshReopenedEditor = undefined;
+  }
+
+  // The reply can arrive before or after the read on the way back. Only the matching
+  // read-only editor may refresh. Reread the head in place so keyboard focus stays put.
+  $effect(() => {
+    if (!lateSave) return;
+    const { id, revision, scope } = lateSave;
+    lateSave = undefined;
+    if (data.readOnlyMessage && scope === data.draftScope
+      && savedDocument?.id === id && savedDocument.revision !== revision) {
+      resetAttempt();
+      void refreshAll();
+    }
+  });
+
+  afterNavigate(() => {
+    resetAttempt();
     // While the site is off, the page does not know whose draft it is. The draft waits.
     if (!data.enabled) return;
     // This page answers a refused save and shows the text it was sent, so a stored draft is older.
@@ -69,16 +82,7 @@
       return;
     }
     const pending = readPendingSave(data.draftScope);
-    if (data.readOnlyMessage) {
-      refreshReopenedEditor = () => {
-        if (!editor || !lateSave) return;
-        const { revision, pending } = lateSave;
-        lateSave = undefined;
-        if (JSON.parse(pending).scope === data.draftScope && savedDocument?.revision !== revision
-          && (!attempt || JSON.stringify(attempt) === pending)) location.reload();
-      };
-    }
-    if (!pending) return refreshReopenedEditor?.();
+    if (!pending) return;
     if (savedDocument?.body === pending.body) {
       // The save is confirmed, as if its reply had arrived. Text typed from here on is an ordinary edit.
       confirmed = { data, document: savedDocument };
@@ -105,7 +109,6 @@
         : retry ? 'Your previous save was interrupted. Retry to save. Reopening discards your draft.'
         : 'A newer revision exists. Copy your draft, then reopen and retry.'
     };
-    refreshReopenedEditor?.();
   });
 
   // The connection can still be down, so text without a confirmed save goes along to the reopened page.
@@ -139,10 +142,7 @@
       const retired = head && pending && latest && forgetPendingSave(pending);
       // A later page owns its own editor, including any save in progress.
       if (!editor || data !== submittedData) {
-        if (retired) {
-          lateSave = { ...head, pending };
-          refreshReopenedEditor?.();
-        }
+        if (retired) lateSave = { ...head, scope: submittedData.draftScope };
         return;
       }
       try {
