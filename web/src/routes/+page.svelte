@@ -3,7 +3,7 @@
   // retries that couldn't replace the same stored copy have distinct owners.
   let latestSubmission: { pending?: string } | undefined;
   let refreshReopenedEditor: (() => void) | undefined;
-  let lateSave: { scope: string; revision: string; pending: string } | undefined;
+  let lateSave: { revision: string; pending: string } | undefined;
 </script>
 
 <script lang="ts">
@@ -69,10 +69,11 @@
     const pending = readPendingSave(data.draftScope);
     if (data.readOnlyMessage) {
       refreshReopenedEditor = () => {
-        if (!editor || !lateSave || lateSave.scope !== data.draftScope) return;
+        if (!editor || !lateSave) return;
         const { revision, pending } = lateSave;
         lateSave = undefined;
-        if (savedDocument?.revision !== revision && (!attempt || JSON.stringify(attempt) === pending)) location.reload();
+        if (JSON.parse(pending).scope === data.draftScope && savedDocument?.revision !== revision
+          && (!attempt || JSON.stringify(attempt) === pending)) location.reload();
       };
     }
     if (!pending) return refreshReopenedEditor?.();
@@ -113,7 +114,6 @@
     if (saving || !canEdit) return cancel();
     const body = String(formData.get(field('body')) ?? '').replaceAll('\r\n', '\n');
     const submittedData = data;
-    const submittedScope = form?.scope ?? data.draftScope;
     formData.set('confirmation', 'inline');
     attempt = {
       revision: String(formData.get('revision') ?? ''),
@@ -134,8 +134,8 @@
       const retired = head && pending && latest && forgetPendingSave(pending);
       // A later page owns its own editor, including any save in progress.
       if (!editor || data !== submittedData) {
-        if (head && retired && submittedScope && pending) {
-          lateSave = { scope: submittedScope, revision: head.revision, pending };
+        if (head && retired && pending) {
+          lateSave = { revision: head.revision, pending };
           refreshReopenedEditor?.();
         }
         return;
@@ -191,7 +191,7 @@
 </svelte:head>
 
 <div class="editor">
-  <h1 id="editor">Your document</h1>
+  <h1 id="doc">Your document</h1>
   {#if !data.enabled}
     <p>The editor is currently unavailable. Request ID <code>{data.requestId}</code></p>
   {:else}
@@ -200,10 +200,10 @@
     {/if}
     {#if data.readOnlyMessage}<p>{data.readOnlyMessage}</p>{/if}
     {#if signedIn || form?.message}
-      <form method="POST" action={documentAction('save', target)} aria-labelledby="editor" use:enhance={save}>
-        <label for="document">Document Markdown</label>
+      <form method="POST" action={documentAction('save', target)} aria-labelledby="doc" use:enhance={save}>
+        <label for="text">Document Markdown</label>
         <!-- Until a save is confirmed, the stored copy follows the typed text, so it is never older than what the member saw. -->
-        <textarea bind:this={editor} id="document" name={field('body')} rows="16" spellcheck="true" readonly={!canEdit || saving}
+        <textarea bind:this={editor} id="text" name={field('body')} rows="16" spellcheck="true" readonly={!canEdit || saving}
           oninput={() => sent.length && remember(editor?.value)}
           bind:value={() => draftBody, (body) => draft = { data, body }}></textarea>
         <input type="hidden" name="save" value={saveId} />
