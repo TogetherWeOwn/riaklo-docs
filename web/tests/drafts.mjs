@@ -252,6 +252,36 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       }
     });
 
+    for (const full of [false, true]) {
+      await scenario(`late confirmation after repeated read-only navigation with ${full ? 'full' : 'available'} storage`, async site => {
+        if (full) await retryWithFullStorage(site);
+        else {
+          await site.createDocument();
+          await site.editor.fill(newer);
+        }
+        const put = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        access.beforePut = () => {
+          put.resolve();
+          return release.promise;
+        };
+        try {
+          await site.button(full ? 'Retry save' : 'Save changes').click();
+          await put.promise;
+          access.readOnly = true;
+          await site.throughHelpAndBack();
+          await site.throughHelpAndBack();
+          await site.says('You cannot save right now.');
+          release.resolve();
+          await site.saved();
+          assert.equal(await site.editor.inputValue(), newer);
+        } finally {
+          release.resolve();
+          access.beforePut = undefined;
+        }
+      });
+    }
+
     await scenario('an early save reply refreshes an editor whose old read is still loading', async site => {
       await site.createDocument();
       await site.editor.fill(older);

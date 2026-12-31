@@ -3,7 +3,7 @@
   // retries that couldn't replace the same stored copy have distinct owners.
   let latestSubmission = 0;
   let refreshReopenedEditor: (() => void) | undefined;
-  let lateSave: { scope: string; revision: string; submittedId: string } | undefined;
+  let lateSave: { scope: string; revision: string; pending: string } | undefined;
 </script>
 
 <script lang="ts">
@@ -48,7 +48,8 @@
   // A link replaces the editor. While saving, the editor is read-only and its exact draft is already
   // stored. Refreshing its expiry here would keep the reply from recognizing it.
   beforeNavigate(({ willUnload }) => {
-    if (edited && !saving && !willUnload) remember();
+    const unchangedReadOnly = data.readOnlyMessage && attempt && 'body' in attempt && attempt.body === draftBody;
+    if (edited && !saving && !willUnload && !unchangedReadOnly) remember();
   });
 
   afterNavigate(() => {
@@ -69,9 +70,9 @@
     if (data.readOnlyMessage) {
       refreshReopenedEditor = () => {
         if (!editor || !lateSave || lateSave.scope !== data.draftScope) return;
-        const { revision, submittedId } = lateSave;
+        const { revision, pending } = lateSave;
         lateSave = undefined;
-        if (savedDocument?.revision !== revision && (!attempt || sent.includes(submittedId))) location.reload();
+        if (savedDocument?.revision !== revision && (!attempt || JSON.stringify(attempt) === pending)) location.reload();
       };
     }
     if (!pending) return refreshReopenedEditor?.();
@@ -113,7 +114,6 @@
     const body = String(formData.get(field('body')) ?? '').replaceAll('\r\n', '\n');
     const submittedData = data;
     const submittedScope = form?.scope ?? data.draftScope;
-    const submittedId = String(formData.get('save'));
     formData.set('confirmation', 'inline');
     attempt = {
       revision: String(formData.get('revision') ?? ''),
@@ -131,8 +131,8 @@
       const retired = head && pending && submission === latestSubmission && forgetPendingSave(pending);
       // A later page owns its own editor, including any save in progress.
       if (!editor || data !== submittedData) {
-        if (head && retired && submittedScope) {
-          lateSave = { scope: submittedScope, revision: head.revision, submittedId };
+        if (head && retired && submittedScope && pending) {
+          lateSave = { scope: submittedScope, revision: head.revision, pending };
           refreshReopenedEditor?.();
         }
         return;
