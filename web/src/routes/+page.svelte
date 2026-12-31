@@ -39,16 +39,19 @@
   const firstSave = $derived(!target && !revision);
   const saveError = $derived(saveRequestError ?? (form?.message ? form : undefined));
 
-  function remember(body = draftBody) {
-    return rememberPendingSave(form?.scope ?? data.draftScope, { revision, target, sent, unavailable, body });
+  function remember(body = draftBody, expires?: number) {
+    return rememberPendingSave(form?.scope ?? data.draftScope, { revision, target, sent, unavailable, body }, expires);
   }
 
   // A link replaces the editor. While saving, the editor is read-only and its exact draft is already
   // stored. Refreshing its expiry here would keep the reply from recognizing it.
   beforeNavigate(({ willUnload }) => {
-    const unchangedRecovery = attempt && 'body' in attempt && attempt.body === draftBody
-      && (sent.length || !memberCanEdit || unavailable);
-    if (edited && !saving && !willUnload && !unchangedRecovery) remember();
+    const unchanged = attempt && 'body' in attempt && attempt.body === draftBody;
+    if (unchanged && (sent.length || !memberCanEdit || unavailable)) return;
+    if (edited && !saving && !willUnload) {
+      const expires = unchanged && attempt && 'expires' in attempt && typeof attempt.expires === 'number' ? attempt.expires : undefined;
+      remember(draftBody, expires);
+    }
   });
 
   afterNavigate(() => {

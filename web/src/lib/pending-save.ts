@@ -40,10 +40,9 @@ export function forgetPendingSave(expected?: string) {
   }
 }
 
-export function rememberPendingSave(scope: string | undefined, draft: PendingSave) {
-  if (!scope) return;
+export function rememberPendingSave(scope: string | undefined, draft: PendingSave, expires = Date.now() + lifetime) {
+  if (!scope || expires <= Date.now()) return;
   try {
-    const expires = Date.now() + lifetime;
     const value = JSON.stringify({ ...draft, scope, expires });
     try {
       sessionStorage.setItem(key, value);

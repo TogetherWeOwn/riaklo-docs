@@ -259,6 +259,22 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       assert.equal(await site.page.evaluate(() => sessionStorage.getItem('editor-pending-save')), null);
     });
 
+    await scenario('an unchanged unsent draft expires on its original deadline', async site => {
+      await site.createDocument();
+      await site.page.clock.install();
+      await site.editor.fill(newer);
+      await site.page.getByRole('link', { name: 'Help and FAQs' }).click();
+      await site.editor.waitFor({ state: 'detached' });
+      await site.page.clock.fastForward(10 * 60 * 1000);
+      await site.page.goBack();
+      await site.editor.waitFor();
+      assert.equal(await site.editor.inputValue(), newer);
+      await site.page.getByRole('link', { name: 'Help and FAQs' }).click();
+      await site.editor.waitFor({ state: 'detached' });
+      await site.page.clock.fastForward(6 * 60 * 1000);
+      assert.equal(await site.page.evaluate(() => sessionStorage.getItem('editor-pending-save')), null);
+    });
+
     await scenario('a draft expires after reloading Help directly', async site => {
       await site.createDocument();
       await site.page.clock.install();
