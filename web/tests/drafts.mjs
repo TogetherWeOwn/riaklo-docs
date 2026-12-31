@@ -239,6 +239,43 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       assert.equal(await site.editor.inputValue(), newer);
     });
 
+    await scenario('a native save clears the older draft retained after multiple full-storage attempts', async site => {
+      await retryWithFullStorage(site);
+      await site.dropSave();
+      await site.button('Retry save').click();
+      await site.says('The save could not be confirmed.');
+      await site.submitNative();
+      await site.saved();
+      assert.equal(await site.editor.inputValue(), newer);
+      const receiptUrl = site.page.url();
+      assert.ok(new URL(receiptUrl).searchParams.has('saved'));
+      assert.ok(!(await site.context.cookies()).some(cookie => cookie.name === '__Host-document-native-save'));
+      await site.editor.fill('A new draft after confirmation');
+      await site.dropSave();
+      await site.button('Save changes').click();
+      await site.says('The save could not be confirmed.');
+      await site.page.goto(receiptUrl);
+      await site.ready();
+      assert.equal(await site.editor.inputValue(), 'A new draft after confirmation');
+    });
+
+    await scenario('a native save from a fresh page replaces an older tab draft', async site => {
+      await site.createDocument();
+      await site.editor.fill(older);
+      await site.dropSave();
+      await site.button('Save changes').click();
+      await site.says('The save could not be confirmed.');
+      const scripts = '**/_app/**/*.js';
+      await site.page.route(scripts, route => route.abort());
+      await site.open();
+      assert.equal(await site.editor.inputValue(), 'First version', 'Page scripts have not restored the draft');
+      await site.editor.fill(newer);
+      await site.page.unroute(scripts);
+      await site.submitNative();
+      await site.saved();
+      assert.equal(await site.editor.inputValue(), newer);
+    });
+
     await scenario('a link after a reload settled a lost reply', async site => {
       await site.createDocument();
       await site.editor.fill(older);

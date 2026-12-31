@@ -8,10 +8,10 @@ import type { Actions, PageServerLoad, RequestEvent } from './$types';
 
 const nativeSaveCookie = '__Host-document-native-save';
 
-function confirmNativeSave(event: RequestEvent, scope: string | undefined, previousSave: string | undefined) {
-  if (!scope || !previousSave) redirect(303, '/');
+function confirmNativeSave(event: RequestEvent, scope: string | undefined, revision: string) {
+  if (!scope) redirect(303, '/');
   const receipt = crypto.randomUUID();
-  event.cookies.set(nativeSaveCookie, [receipt, scope, previousSave].join('.'), {
+  event.cookies.set(nativeSaveCookie, [receipt, scope, revision].join('.'), {
     path: '/', httpOnly: true, secure: true, sameSite: 'lax', maxAge: 60
   });
   redirect(303, '/?saved=' + receipt);
@@ -57,10 +57,10 @@ export const load: PageServerLoad = async (event) => {
     })
     : null;
   const scope = member ? await draftScope(event) : undefined;
-  const [receipt, receiptScope, previousSave] = (event.cookies.get(nativeSaveCookie) ?? '').split('.');
+  const [receipt, receiptScope, savedRevision] = (event.cookies.get(nativeSaveCookie) ?? '').split('.');
   const nativeSave = scope && scope === receiptScope && receipt === event.url.searchParams.get('saved')
-    ? previousSave
-    : undefined;
+    && savedRevision === document?.revision ? receipt : undefined;
+  if (nativeSave) event.cookies.delete(nativeSaveCookie, { path: '/' });
   return {
     requestId,
     readOnlyMessage: frozen ? readOnlyMessage : undefined,
@@ -180,7 +180,6 @@ export const actions: Actions = {
       return fail(400, { ...draft, message: 'Reopen the saved document before editing.' });
     }
     const inline = form.get('confirmation') === 'inline';
-    const previousSave = sent.filter(save => save !== id).at(-1);
     const unconfirmed = () => {
       event.locals.skipDocument = true;
       return fail(503, { ...draft, retrySave: true, message: 'Save could not be confirmed. Try again or reopen the saved document.' });
@@ -205,7 +204,7 @@ export const actions: Actions = {
       // A dropped reply can leave the exact submitted text at the head, and browsers repeat some requests on their own.
       if (current?.body === body) {
         if (inline) return { savedHead: { id: current.id, revision: current.revision } };
-        confirmNativeSave(event, draft.scope, previousSave);
+        confirmNativeSave(event, draft.scope, current.revision);
       }
       const head = current?.revision ?? '';
       if (!head && (revision || target)) return unavailable();
@@ -224,15 +223,9 @@ export const actions: Actions = {
       return fail(status, { ...draft, message: 'Reopen the saved document and submit UTF-8 text up to 1 MB.' });
     }
     if (!response || status !== 200) return unconfirmed();
-    if (inline) {
-      try {
-        const { id, revision } = await response.json() as { id?: unknown; revision?: unknown };
-        if (isUuid(id) && isUuid(revision)) return { savedHead: { id, revision } };
-      } catch {
-        // The write may have succeeded even if its acknowledgement could not be read.
-      }
-      return unconfirmed();
-    }
-    confirmNativeSave(event, draft.scope, previousSave);
+    const stored = await response.json().catch(() => null) as { id?: unknown; revision?: unknown } | null;
+    if (!isUuid(stored?.id) || !isUuid(stored?.revision)) return unconfirmed();
+    if (inline) return { savedHead: { id: stored.id, revision: stored.revision } };
+    confirmNativeSave(event, draft.scope, stored.revision);
   }
 };

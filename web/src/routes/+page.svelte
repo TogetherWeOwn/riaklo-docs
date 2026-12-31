@@ -2,6 +2,7 @@
   // Only the browser submits. This counter spans editor visits in the same tab, so even two
   // retries that couldn't replace the same stored copy have distinct owners.
   let latestSubmission = 0;
+  let consumedNativeSave: string | undefined;
 </script>
 
 <script lang="ts">
@@ -63,11 +64,11 @@
       return;
     }
     const pending = readPendingSave(data.draftScope);
-    if (!pending) return;
-    if (data.nativeSave && pending.sent.includes(data.nativeSave)) {
-      forgetPendingSave();
-      return;
+    if (data.nativeSave && consumedNativeSave !== data.nativeSave) {
+      consumedNativeSave = data.nativeSave;
+      if (pending && (!pending.target || pending.target === savedDocument?.id)) return forgetPendingSave();
     }
+    if (!pending) return;
     if (savedDocument?.body === pending.body) {
       // The save is confirmed, as if its reply had arrived. Text typed from here on is an ordinary edit.
       confirmed = { data, document: savedDocument };
