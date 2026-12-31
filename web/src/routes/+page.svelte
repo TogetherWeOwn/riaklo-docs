@@ -1,5 +1,5 @@
 <script module lang="ts">
-  // Only the browser submits. This counter spans editor visits in the same tab, so even two
+  // Only the browser submits. This identity spans editor visits in the same tab, so even two
   // retries that couldn't replace the same stored copy have distinct owners.
   let latestSubmission: { pending?: string } | undefined;
   let refreshReopenedEditor: (() => void) | undefined;
@@ -19,7 +19,8 @@
   const signedIn = $derived(deniedSave?.signedIn ?? data.signedIn);
   let saveRequestError = $state.raw<{ message: string; requestId?: string; retrySave: boolean; recovered?: boolean }>();
   // The save this page sent or recovered. Without one, the page can itself be the answer to a refused save.
-  let attempt = $state.raw<SaveAttempt>();
+  let attempt = $state.raw<SaveAttempt & { body?: string }>();
+  let fallback: string | undefined;
   const current = $derived<Partial<SaveAttempt>>(attempt ?? form ?? {});
   const unavailable = $derived(current.unavailable);
   const memberCanEdit = $derived(!deniedSave && data.canEdit);
@@ -48,14 +49,15 @@
   // A link replaces the editor. While saving, the editor is read-only and its exact draft is already
   // stored. Refreshing its expiry here would keep the reply from recognizing it.
   beforeNavigate(({ willUnload }) => {
-    const unchangedReadOnly = data.readOnlyMessage && attempt && 'body' in attempt && attempt.body === draftBody;
-    if (edited && !saving && !willUnload && !unchangedReadOnly) remember();
+    if (data.readOnlyMessage && attempt?.body === draftBody) return;
+    if (edited && !saving && !willUnload) remember();
   });
 
   afterNavigate(() => {
     // These belong to the page before this one. The new page has its own saved document and revision.
     saveRequestError = undefined;
     attempt = undefined;
+    fallback = undefined;
     saving = false;
     refreshReopenedEditor = undefined;
     // While the site is off, the page does not know whose draft it is. The draft waits.
@@ -80,7 +82,10 @@
     if (savedDocument?.body === pending.body) {
       // The save is confirmed, as if its reply had arrived. Text typed from here on is an ordinary edit.
       confirmed = { data, document: savedDocument };
-      if (latestSubmission?.pending !== JSON.stringify(pending)) forgetPendingSave();
+      // An in-flight retry still needs this exact copy. A new edit starts with no sent IDs,
+      // so keep the copy for its confirmation too if storage remains full.
+      if (latestSubmission?.pending === JSON.stringify(pending)) fallback = latestSubmission.pending;
+      else forgetPendingSave();
       return;
     }
     draft = { data, body: pending.body };
@@ -120,7 +125,7 @@
       target,
       sent: [...new Set([...formData.getAll('sent'), formData.get('save')].map(String))]
     };
-    const pending = remember(body);
+    const pending = remember(body) ?? fallback;
     const submission = { pending };
     latestSubmission = submission;
     saveId = crypto.randomUUID();
@@ -134,8 +139,8 @@
       const retired = head && pending && latest && forgetPendingSave(pending);
       // A later page owns its own editor, including any save in progress.
       if (!editor || data !== submittedData) {
-        if (head && retired && pending) {
-          lateSave = { revision: head.revision, pending };
+        if (retired) {
+          lateSave = { ...head, pending };
           refreshReopenedEditor?.();
         }
         return;
@@ -156,6 +161,7 @@
           confirmed = { data, document: { ...head, body } };
           draft = undefined;
           attempt = undefined;
+          fallback = undefined;
         }
         const focused = document.activeElement;
         await update({ refreshAll: false, reset: false, navigate: false });

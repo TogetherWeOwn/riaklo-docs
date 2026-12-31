@@ -429,11 +429,10 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       await site.editor.fill(newer);
     }
 
-    await scenario('a late success after the reopened editor retried the same fallback draft', async site => {
-      await retryWithFullStorage(site);
-      // Hold the first retry before it reaches the network. Only the second retry goes
-      // through Playwright's abort handler, even though both target the same URL.
+    async function holdRetryThroughHelp(site) {
+      // Pause before the network so Playwright can fail another save to the same URL.
       await site.page.evaluate(() => {
+        window.releaseSave = undefined;
         const send = window.fetch;
         window.fetch = async (...args) => {
           const [input] = args;
@@ -447,6 +446,96 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       await site.button('Retry save').click();
       await site.page.waitForFunction(() => window.releaseSave !== undefined);
       await site.throughHelpAndBack();
+    }
+
+    async function releaseHeldSuccess(site) {
+      const replied = site.page.waitForResponse(reply => isSave(new URL(reply.url())));
+      await site.page.evaluate(() => window.releaseSave());
+      const reply = await replied;
+      assert.equal((await reply.json()).type, 'success');
+      await site.ready();
+    }
+
+    const storedDraft = site => site.page.evaluate(() => JSON.parse(sessionStorage.getItem('editor-pending-save')));
+    const finalText = 'C'.repeat(100);
+
+    // A reached the server, but the tab still has its unconfirmed draft. Exhaust Chromium's
+    // real quota, leaving less than 64 characters free for the next edit and its save IDs.
+    async function failEditWithFullStorage(site, timing) {
+      await site.createDocument();
+      await site.editor.fill(older);
+      await site.dropReply();
+      await site.button('Save changes').click();
+      await site.says('The save could not be confirmed.');
+      await site.page.evaluate(() => {
+        for (let size = 1024 * 1024; size >= 32; size /= 8) {
+          const block = 'x'.repeat(size);
+          try {
+            while (true) sessionStorage.setItem('fill-' + sessionStorage.length, block);
+          } catch (error) {
+            if (error.name !== 'QuotaExceededError') throw error;
+          }
+        }
+      });
+      await site.editor.fill('B'.repeat(100));
+      await holdRetryThroughHelp(site);
+      await site.saved();
+      assert.equal(await site.editor.inputValue(), older);
+      const failB = async () => {
+        await site.dropSave();
+        const failed = site.page.waitForEvent('requestfailed', request => isSave(new URL(request.url())));
+        await site.page.evaluate(() => window.releaseSave());
+        await failed;
+        await site.ready();
+      };
+      const fallback = await storedDraft(site);
+      assert.equal(fallback.body, older);
+      await site.editor.fill(finalText);
+      if (timing === 'before C fails') await failB();
+      await site.dropSave();
+      await site.button('Save changes').click();
+      await site.says('The save could not be confirmed.');
+      if (timing === 'after C fails') await failB();
+      assert.deepEqual(await storedDraft(site), fallback);
+      return { failB, fallback };
+    }
+
+    for (const timing of ['before C fails', 'after C fails', 'after C succeeds']) {
+      await scenario(`a full tab reopens confirmed C when B fails ${timing}`, async site => {
+        const { failB } = await failEditWithFullStorage(site, timing);
+        await site.button('Retry save').click();
+        await site.saved();
+        if (timing === 'after C succeeds') await failB();
+        await site.open();
+        const fresh = await site.context.newPage();
+        await fresh.goto(origin);
+        await fresh.waitForLoadState('networkidle');
+        await fresh.getByRole('status').filter({ hasText: /^Saved$/ }).waitFor();
+        assert.equal(await fresh.getByRole('textbox', { name: 'Document Markdown' }).inputValue(), finalText);
+        assert.equal(await site.editor.inputValue(), finalText);
+        await site.saved();
+        assert.equal(await storedDraft(site), null);
+        assert.equal((await site.page.getByRole('alert').textContent()).trim(), '');
+      });
+    }
+
+    await scenario('a newer retry keeps the matching fallback and leaves a replacement draft alone', async site => {
+      const { fallback } = await failEditWithFullStorage(site, 'after C fails');
+      await holdRetryThroughHelp(site);
+      assert.deepEqual(await storedDraft(site), fallback);
+
+      // Even a change to just the text means this is no longer the retry's copy.
+      const replacement = { ...fallback, body: 'Different' };
+      await site.page.evaluate(value => sessionStorage.setItem('editor-pending-save', JSON.stringify(value)), replacement);
+      await releaseHeldSuccess(site);
+      assert.deepEqual(await storedDraft(site), replacement);
+      await site.open();
+      assert.equal(await site.editor.inputValue(), replacement.body);
+    });
+
+    await scenario('a late success after the reopened editor retried the same fallback draft', async site => {
+      await retryWithFullStorage(site);
+      await holdRetryThroughHelp(site);
       await site.says('Your previous save was interrupted.');
       assert.equal(await site.editor.inputValue(), older);
 
@@ -454,11 +543,7 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       await site.dropSave();
       await site.button('Retry save').click();
       await site.says('The save could not be confirmed.');
-      const replied = site.page.waitForResponse(reply => isSave(new URL(reply.url())));
-      await site.page.evaluate(() => window.releaseSave());
-      const reply = await replied;
-      assert.equal((await reply.json()).type, 'success');
-      await site.ready();
+      await releaseHeldSuccess(site);
       await site.says('The save could not be confirmed.');
       assert.equal(await site.editor.inputValue(), older);
       await site.open();
