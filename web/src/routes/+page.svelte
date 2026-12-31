@@ -175,7 +175,13 @@
       }
     };
   };
-  const exportLink = $derived(savedDocument ? `&document=${savedDocument.id}` : '');
+  function exportHref(format: string) {
+    return '/export?format=' + format + (savedDocument ? '&document=' + savedDocument.id : '');
+  }
+
+  function documentAction(action: string, id?: string) {
+    return '/?/' + action + (id ? '&document=' + id : '');
+  }
 </script>
 
 <svelte:head>
@@ -195,7 +201,7 @@
     {/if}
     {#if data.readOnlyMessage}<p>{data.readOnlyMessage}</p>{/if}
     {#if signedIn || form?.message}
-      <form method="POST" action={target ? `/?/save&document=${target}` : '/?/save'} aria-labelledby="editor-heading" use:enhance={save}>
+      <form method="POST" action={documentAction('save', target)} aria-labelledby="editor-heading" use:enhance={save}>
         <label for="document">Document Markdown</label>
         <!-- Until a save is confirmed, the stored copy follows the typed text, so it is never older than what the member saw. -->
         <textarea bind:this={editor} id="document" name={field('body')} rows="16" spellcheck="true" readonly={!canEdit || saving}
@@ -228,16 +234,16 @@
         </div>
         {#if (deniedSave?.canExport ?? data.canExport) && (savedDocument || (form?.message && !unavailable))}
           <nav class="actions" aria-label="Export saved document">
-            <a href={`/export?format=txt${exportLink}`} download>Export text</a>
-            <a href={`/export?format=md${exportLink}`} download>Export Markdown</a>
-            <a href={`/export?format=html${exportLink}`} download>Export HTML</a>
+            <a href={exportHref('txt')} download>Export text</a>
+            <a href={exportHref('md')} download>Export Markdown</a>
+            <a href={exportHref('html')} download>Export HTML</a>
           </nav>
         {/if}
       </form>
     {/if}
     {#if canEdit}
       <form method="POST" enctype="multipart/form-data"
-        action={savedDocument ? `/?/import&document=${savedDocument.id}` : '/?/import'}>
+        action={documentAction('import', savedDocument?.id)}>
         <label for="import-file">Markdown or HTML file (up to 1 MB)</label>
         {#key data.account}
           <input id="import-file" name={field('file')} type="file" aria-describedby="import-format-help" accept=".md,.markdown,.htm,.html" required />
@@ -262,7 +268,7 @@
     {#if savedDocument && canEdit && data.canDelete && !saving}
       <details>
         <summary>Delete saved document</summary>
-        <form method="POST" action={`/?/delete&document=${savedDocument.id}`} aria-label="Delete saved document">
+        <form method="POST" action={documentAction('delete', savedDocument.id)} aria-label="Delete saved document">
           <input type="hidden" name="revision" value={savedDocument.revision} />
           <label><input type="checkbox" name="confirm" value="yes" required /> Permanently delete this document and all saved versions.</label>
           <button type="submit">Delete permanently</button>

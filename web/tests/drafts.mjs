@@ -275,6 +275,7 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
           if (first === 'dropReply') await site.saved();
           else await site.says('You cannot save right now.');
           release.resolve();
+          await site.page.waitForFunction(body => document.querySelector('textarea')?.value === body, newer);
           await site.saved();
           assert.equal(await site.editor.inputValue(), newer);
         } finally {
