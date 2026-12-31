@@ -2,9 +2,11 @@
   // Only the browser submits. This counter spans editor visits in the same tab, so even two
   // retries that couldn't replace the same stored copy have distinct owners.
   let latestSubmission = 0;
+  let refreshReopenedEditor: ((scope: string, revision: string) => Promise<void>) | undefined;
 </script>
 
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { enhance, type SubmitFunction } from '$app/forms';
   import { afterNavigate, beforeNavigate, invalidateAll } from '$app/navigation';
   import { forgetPendingSave, readPendingSave, rememberPendingSave, type SaveAttempt } from '#lib/pending-save.ts';
@@ -89,6 +91,23 @@
     };
   });
 
+  onMount(() => {
+    const refresh = async (scope: string, revision: string) => {
+      const recovered = attempt;
+      if (!recovered?.sent.includes(revision) || !data.readOnlyMessage || saving || data.draftScope !== scope) return;
+      await invalidateAll();
+      if (editor && attempt === recovered && data.draftScope === scope) {
+        draft = undefined;
+        attempt = undefined;
+        saveRequestError = undefined;
+      }
+    };
+    refreshReopenedEditor = refresh;
+    return () => {
+      if (refreshReopenedEditor === refresh) refreshReopenedEditor = undefined;
+    };
+  });
+
   // The connection can still be down, so text without a confirmed save goes along to the reopened page.
   // That page compares it with the saved document. Its own link then discards it.
   function reopen() {
@@ -117,18 +136,8 @@
       const head = result.type === 'success' && result.data?.savedHead as Omit<Document, 'body'>;
       if (head && pending && submission === latestSubmission) forgetPendingSave(pending);
       // A later page owns its own editor, including any save in progress.
-      if (!editor) return;
-      if (data !== submittedData) {
-        const recovered = attempt;
-        if (head && recovered?.sent.includes(head.revision) && data.readOnlyMessage && !saving
-          && submittedScope && data.draftScope === submittedScope) {
-          await invalidateAll();
-          if (editor && attempt === recovered && data.draftScope === submittedScope) {
-            draft = undefined;
-            attempt = undefined;
-            saveRequestError = undefined;
-          }
-        }
+      if (!editor || data !== submittedData) {
+        if (head && submittedScope) await refreshReopenedEditor?.(submittedScope, head.revision);
         return;
       }
       try {
