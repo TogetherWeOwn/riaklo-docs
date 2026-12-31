@@ -349,6 +349,99 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       });
     }
 
+    for (const [where, missing] of [['editor', 'end'], ['Help', 'end'], ['Help', 'expires']]) {
+      await scenario(`a legacy draft without ${missing} on ${where} after a clock rollback`, async site => {
+        await interruptSave(site);
+        if (where === 'Help') await visitHelp(site);
+        await site.page.clock.fastForward(10 * 60 * 1000);
+        const now = await site.page.evaluate(field => {
+          const key = 'editor-pending-save';
+          const draft = JSON.parse(sessionStorage.getItem(key));
+          delete draft[field];
+          sessionStorage.setItem(key, JSON.stringify(draft));
+          return Date.now();
+        }, missing);
+        await site.page.clock.setSystemTime(now - 10 * 60 * 1000);
+        await site.page.reload();
+        await site.ready();
+        if (missing === 'expires') return assert.equal(await storedDraft(site), null);
+        await site.page.clock.fastForward(4 * 60 * 1000);
+        assert.equal((await storedDraft(site)).body, older);
+        await site.page.clock.fastForward(2 * 60 * 1000);
+        assert.equal(await storedDraft(site), null);
+      });
+    }
+
+    await scenario('Back after reloading Help renders the editor even after expiry', async site => {
+      await interruptSave(site);
+      await visitHelp(site);
+      await site.page.reload();
+      await site.ready();
+      await site.page.clock.fastForward(16 * 60 * 1000);
+      assert.equal(await storedDraft(site), null);
+      await site.page.goBack();
+      await site.page.waitForURL(origin + '/');
+      await site.page.getByRole('heading', { name: 'Your document' }).waitFor();
+      await site.ready();
+      assert.equal(await site.editor.inputValue(), 'First version');
+    });
+
+    await scenario('time since the last edit before Help counts toward unsent draft expiry', async site => {
+      await site.createDocument();
+      await site.page.clock.install();
+      await site.editor.fill(newer);
+      await site.page.clock.fastForward(14 * 60 * 1000);
+      await visitHelp(site);
+      assert.equal((await storedDraft(site)).body, newer);
+      await site.page.clock.fastForward(2 * 60 * 1000);
+      await site.page.goBack();
+      await site.editor.waitFor();
+      assert.equal(await site.editor.inputValue(), 'First version');
+    });
+
+    await scenario('an editor reload after Retry uses space freed since the failed write', async site => {
+      const original = await editAtQuota(site);
+      const latestExpiry = await site.page.evaluate(() => Date.now() + 15 * 60 * 1000);
+      await site.page.clock.fastForward(10 * 60 * 1000);
+      await site.dropSave();
+      await site.button('Retry save').click();
+      await site.says('The save could not be confirmed.');
+      assert.deepEqual(await storedDraft(site), original);
+      await freeSpace(site);
+      await site.page.reload();
+      await site.ready();
+      await site.says('Your previous save was interrupted.');
+      assert.ok(await site.editor.inputValue() === longer, 'The latest edit returns');
+      const retry = await storedDraft(site);
+      assert.ok(retry.sent.length > original.sent.length);
+      assert.ok(retry.expires <= latestExpiry);
+      await site.page.clock.fastForward(6 * 60 * 1000);
+      assert.equal(await storedDraft(site), null);
+    });
+
+    await scenario('a failed write cannot replace a different edit on reload', async site => {
+      const original = await editAtQuota(site);
+      await freeSpace(site);
+      const replacement = { ...original, body: newer };
+      await site.page.evaluate(draft => sessionStorage.setItem('editor-pending-save', JSON.stringify(draft)), replacement);
+      await site.page.reload();
+      await site.ready();
+      assert.equal(await site.editor.inputValue(), newer);
+      assert.deepEqual(await storedDraft(site), replacement);
+    });
+
+    await scenario('a remounted editor expires only its own latest edit', async site => {
+      await interruptSave(site);
+      await site.page.clock.fastForward(10 * 60 * 1000);
+      await site.throughHelpAndBack();
+      await site.editor.fill(newer);
+      const replacement = await storedDraft(site);
+      await site.page.clock.fastForward(6 * 60 * 1000);
+      assert.deepEqual(await storedDraft(site), replacement);
+      await site.page.clock.fastForward(10 * 60 * 1000);
+      assert.equal(await storedDraft(site), null);
+    });
+
     await scenario('returning from Help after a clock rollback keeps the elapsed deadline', async site => {
       await interruptSave(site);
       await site.page.clock.fastForward(10 * 60 * 1000);

@@ -50,14 +50,13 @@
   function edit(body: string) {
     if (body === draftBody) return;
     draft = { data, body };
-    if (deadline) deadline = draftDeadline();
+    deadline = draftDeadline();
     if (sent.length) remember(body);
   }
 
-  // Space may have freed up since submit. A late success owns the replacement if it fits.
+  // Retry failed storage writes even on reload. Ordinary unsent edits only travel in-app.
   beforeNavigate(({ willUnload }) => {
-    if (willUnload || !canEdit) return;
-    if (deadline?.retryWrite || (edited && !sent.length)) {
+    if (canEdit && (deadline?.fallback || (!willUnload && edited && !sent.length))) {
       const entry = remember();
       if (inFlight && entry) inFlight.entry = entry;
     }
@@ -105,11 +104,14 @@
     };
   });
 
-  // The connection can still be down, so text without a confirmed save goes along to the reopened page.
-  // That page compares it with the saved document. Its own link then discards it.
+  function discard() {
+    deadline = undefined;
+    forgetPendingSave();
+  }
+
+  // Reopen compares an interrupted save with the saved document. Its own link then discards it.
   function reopen() {
-    if (!saveError?.retrySave || saveRequestError?.recovered) forgetPendingSave();
-    else if (deadline?.retryWrite) remember();
+    if (!saveError?.retrySave || saveRequestError?.recovered) discard();
   }
 
   const save: SubmitFunction = ({ formData, cancel }) => {
@@ -266,7 +268,7 @@
       </details>
     {/if}
     {#if signedIn}
-      <form method="POST" action="/auth/signout" onsubmit={() => forgetPendingSave()}><button>Sign out</button></form>
+      <form method="POST" action="/auth/signout" onsubmit={discard}><button>Sign out</button></form>
     {/if}
   {/if}
 </div>

@@ -35,11 +35,16 @@ function stored() {
 // Keep the wall deadline too, since the monotonic clock can pause during sleep.
 const elapsed = () => performance.now() + performance.timeOrigin;
 
-export function draftDeadline(expires = Date.now() + lifetime, end = elapsed() + lifetime) {
+// Legacy drafts only recorded the wall deadline. Use its epoch timestamp as the
+// elapsed limit too, so loading one after a clock rollback cannot restart its lifetime.
+export function draftDeadline({ expires, end = expires }: { expires: number; end?: number } = {
+  expires: Date.now() + lifetime, end: elapsed() + lifetime
+}) {
   return {
     expires,
     end,
-    retryWrite: false,
+    // On a failed write, keep the exact storage snapshot (including 'null' for an empty tab).
+    fallback: '',
     remaining() {
       const now = elapsed();
       this.end = Math.min(this.end, now + Math.min(lifetime, expires - Date.now()));
@@ -52,6 +57,7 @@ type Deadline = ReturnType<typeof draftDeadline>;
 
 function scheduleExpiry(value: string, deadline: Deadline, live?: Deadline) {
   checkExpiry = function check() {
+    if (checkExpiry !== check) return;
     clearTimeout(expiryTimer);
     // A clock jump observed while cleaning up the fallback also counts for the edit that didn't fit.
     live?.remaining();
@@ -81,20 +87,25 @@ export function forgetPendingSave(expected?: string) {
 export function rememberPendingSave(scope: string | undefined, draft: PendingSave, deadline: Deadline) {
   if (!scope || deadline.remaining() <= 0) return;
   try {
+    // A delayed write may replace its own fallback, never a different edit.
+    if (deadline.fallback) {
+      const current = stored();
+      if (current !== 'null' && current !== deadline.fallback) return;
+    }
     const value = JSON.stringify({ ...draft, scope, expires: deadline.expires, end: deadline.end });
     try {
       sessionStorage.setItem(key, value);
-      deadline.retryWrite = false;
+      deadline.fallback = '';
       scheduleExpiry(value, deadline);
       return value;
     } catch {
-      deadline.retryWrite = true;
       // When the retry doesn't fit, it still supersedes the last stored attempt in this sign-in
       // if confirmed. Keep that exact copy until then, just as when the write succeeded.
       const previous = stored();
+      deadline.fallback = previous;
       const pending = JSON.parse(previous);
       if (pending?.scope === scope && draft.sent.includes(pending.sent.at(-1))) {
-        if (Number.isFinite(pending.expires)) scheduleExpiry(previous, draftDeadline(pending.expires, pending.end), deadline);
+        if (Number.isFinite(pending.expires)) scheduleExpiry(previous, draftDeadline(pending), deadline);
         return previous;
       }
     }
@@ -110,7 +121,7 @@ export function readPendingSave(scope: string | undefined): (PendingSave & { dea
     if (scope && value?.scope === scope && Number.isFinite(value.expires)
       && typeof value.revision === 'string' && typeof value.body === 'string'
       && Array.isArray(value.sent)) {
-      value.deadline = draftDeadline(value.expires, value.end);
+      value.deadline = draftDeadline(value);
       if (value.deadline.remaining() > 0) {
         scheduleExpiry(snapshot, value.deadline);
         return value;

@@ -1,10 +1,25 @@
 export const helpDraftExpiry = `(() => {
+  // Reloaded Help has no client router to render an earlier in-app history entry.
+  const path = location.pathname;
+  window.addEventListener('popstate', () => {
+    if (location.pathname !== path) location.reload();
+  });
+
   try {
     const key = 'editor-pending-save';
     const entry = sessionStorage.getItem(key);
-    if (!entry) return;
-    const { expires, end = Infinity } = JSON.parse(entry);
-    if (!Number.isFinite(expires)) return;
+    if (entry === null) return;
+    const forget = () => {
+      try {
+        if (sessionStorage.getItem(key) === entry) sessionStorage.removeItem(key);
+      } catch {
+        // Storage may have been disabled while Help was open.
+      }
+    };
+    let draft;
+    try { draft = JSON.parse(entry); } catch { return forget(); }
+    if (!Number.isFinite(draft?.expires)) return forget();
+    const { expires, end = expires } = draft;
     const deadline = Math.min(performance.now() + Math.min(15 * 60 * 1000, expires - Date.now()),
       end - performance.timeOrigin);
     const events = new AbortController();
@@ -17,11 +32,7 @@ export const helpDraftExpiry = `(() => {
         return;
       }
       events.abort();
-      try {
-        if (sessionStorage.getItem(key) === entry) sessionStorage.removeItem(key);
-      } catch {
-        // Storage may have been disabled while Help was open.
-      }
+      forget();
     };
     for (const event of ['pageshow', 'visibilitychange', 'focus', 'resume']) {
       window.addEventListener(event, check, { capture: true, signal: events.signal });
