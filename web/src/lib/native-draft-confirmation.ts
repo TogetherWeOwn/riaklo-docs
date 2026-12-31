@@ -13,10 +13,16 @@ export const clearConfirmedNativeDraft = `(() => {
 
 export const captureNativeDraft = `document.addEventListener('formdata', event => {
   const form = event.target;
-  if (!(form instanceof HTMLFormElement) || !new URL(form.action).searchParams.has('/save')) return;
+  if (!(form instanceof HTMLFormElement)) return;
+  const action = new URL(form.action).searchParams;
+  if (!action.has('/save')) return;
   try {
     const draft = JSON.parse(sessionStorage.getItem('editor-pending-save') || 'null');
-    if (draft && !draft.unavailable && draft.snapshotId) event.formData.set('draft-snapshot', draft.snapshotId);
+    const target = action.get('document') || '';
+    if (draft?.snapshotId && !draft.unavailable &&
+        (draft.target ? draft.target === target : !target && !event.formData.get('revision'))) {
+      event.formData.set('draft-snapshot', draft.snapshotId);
+    }
   } catch {
     // Tab storage is optional and a native save can proceed without a receipt.
   }

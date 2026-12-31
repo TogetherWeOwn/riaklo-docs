@@ -73,8 +73,8 @@ export default {
     const rewriter = new HTMLRewriter().on('[data-request-id]', {
       element(element) { element.setInnerContent(id); }
     });
-    if (html && response.ok && url.pathname === '/') {
-      const confirmed = confirmedDraft && /^[A-Za-z0-9_-]+\.[a-f0-9-]{36}\.[a-f0-9-]{36}$/.test(confirmedDraft);
+    if (html && url.pathname === '/') {
+      const confirmed = response.ok && confirmedDraft && /^[A-Za-z0-9_-]+\.[a-f0-9-]{36}\.[a-f0-9-]{36}$/.test(confirmedDraft);
       rewriter.on('head', {
         element(element) {
           const attribute = confirmed ? ' data-confirmed-draft="' + confirmedDraft + '"' : '';

@@ -399,6 +399,49 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       }
     });
 
+    await scenario('a native save of another document preserves an outstanding first-create draft', async site => {
+      await site.editor.fill(older);
+      await site.dropSave();
+      await site.button('Create document').click();
+      await site.says('The save could not be confirmed.');
+      const original = await site.page.evaluate(() => sessionStorage.getItem('editor-pending-save'));
+      const other = await site.context.newPage();
+      try {
+        await other.goto(origin);
+        await other.waitForLoadState('networkidle');
+        await other.getByRole('textbox', { name: 'Document Markdown' }).fill('Created in the other tab');
+        await other.getByRole('button', { name: 'Create document' }).click();
+        await other.getByRole('status').filter({ hasText: /^Saved$/ }).waitFor();
+      } finally {
+        await other.close();
+      }
+      await site.page.route('**/_app/**/*.js', route => route.abort());
+      await site.open();
+      await site.editor.fill(newer);
+      await site.submitNative();
+      assert.equal(await site.editor.inputValue(), newer);
+      assert.equal(await site.page.evaluate(() => sessionStorage.getItem('editor-pending-save')), original);
+    });
+
+    await scenario('a native retry from a recoverable error still captures its draft receipt', async site => {
+      await site.createDocument();
+      await site.editor.fill(older);
+      await site.dropSave();
+      await site.button('Save changes').click();
+      await site.says('The save could not be confirmed.');
+      await site.page.route('**/_app/**/*.js', route => route.abort());
+      await site.open();
+      await site.editor.fill(newer);
+      access.documentsOff = true;
+      await site.submitNative();
+      await site.says('Save could not be confirmed.');
+      assert.equal(await site.editor.inputValue(), newer);
+      access.documentsOff = false;
+      await site.submitNative();
+      assert.equal(await site.editor.inputValue(), newer);
+      assert.equal(await site.page.evaluate(() => sessionStorage.getItem('editor-pending-save')), null);
+    });
+
     await scenario('a link after a reload settled a lost reply', async site => {
       await site.createDocument();
       await site.editor.fill(older);
