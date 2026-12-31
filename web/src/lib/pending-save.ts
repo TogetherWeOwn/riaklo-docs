@@ -1,5 +1,6 @@
 const key = 'editor-pending-save';
 const lifetime = 15 * 60 * 1000;
+let expiryTimer: ReturnType<typeof setTimeout> | undefined;
 
 /** A save without a confirmation: what it was aimed at, and why it was refused if that is known. */
 export interface SaveAttempt {
@@ -22,9 +23,29 @@ function stored() {
   return sessionStorage.getItem(key) ?? 'null';
 }
 
+function scheduleExpiry(value: string, expires: number) {
+  clearTimeout(expiryTimer);
+  const remaining = expires - Date.now();
+  if (remaining <= 0) forgetPendingSave(value);
+  else expiryTimer = setTimeout(() => scheduleExpiry(value, expires), remaining);
+}
+
+export function expirePendingSave() {
+  try {
+    const value = stored();
+    const expires = JSON.parse(value)?.expires;
+    if (typeof expires === 'number' && Number.isFinite(expires)) scheduleExpiry(value, expires);
+  } catch {
+    // An unreadable store does not block navigation.
+  }
+}
+
 export function forgetPendingSave(expected?: string) {
   try {
-    if (!expected || stored() === expected) sessionStorage.removeItem(key);
+    if (!expected || stored() === expected) {
+      sessionStorage.removeItem(key);
+      clearTimeout(expiryTimer);
+    }
   } catch {
     // Browsers can disable storage. The open editor still keeps the draft.
   }
@@ -33,9 +54,11 @@ export function forgetPendingSave(expected?: string) {
 export function rememberPendingSave(scope: string | undefined, draft: PendingSave) {
   if (!scope) return;
   try {
-    const value = JSON.stringify({ ...draft, scope, expires: Date.now() + lifetime });
+    const expires = Date.now() + lifetime;
+    const value = JSON.stringify({ ...draft, scope, expires });
     try {
       sessionStorage.setItem(key, value);
+      scheduleExpiry(value, expires);
       return value;
     } catch {
       // When the retry doesn't fit, it still supersedes the last stored attempt in this sign-in

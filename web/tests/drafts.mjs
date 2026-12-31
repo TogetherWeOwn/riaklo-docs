@@ -225,6 +225,23 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       }
     }
 
+    await scenario('a draft expires while Help stays open', async site => {
+      const storageKey = 'editor-pending-save';
+      await site.createDocument();
+      await site.page.clock.install();
+      await site.editor.fill(newer);
+      await site.page.getByRole('link', { name: 'Help and FAQs' }).click();
+      await site.editor.waitFor({ state: 'detached' });
+      const storedDraft = () => site.page.evaluate(key => sessionStorage.getItem(key), storageKey);
+      assert.equal(JSON.parse(await storedDraft()).body, newer);
+      await site.page.clock.fastForward(14 * 60 * 1000);
+      assert.ok(await storedDraft(), 'Help keeps a draft before its expiry');
+      await site.page.clock.fastForward(2 * 60 * 1000);
+      assert.equal(await storedDraft(), null, 'The expired draft clears without reopening the editor');
+      await site.page.goBack();
+      assert.equal(await site.editor.inputValue(), 'First version');
+    });
+
     await scenario('a link after a reload settled a lost reply', async site => {
       await site.createDocument();
       await site.editor.fill(older);
