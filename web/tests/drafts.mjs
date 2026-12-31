@@ -233,7 +233,9 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       await site.open();
       // Put history behind the editor in the tab's browser history.
       await site.page.getByRole('link', { name: 'Version history' }).click();
+      await site.page.waitForURL(url => url.pathname === '/versions');
       await site.page.getByRole('banner').getByRole('link').click();
+      await site.page.waitForURL(origin + '/');
       await site.editor.waitFor();
       await site.ready();
       await site.editor.fill(newer);
@@ -256,7 +258,9 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
         await site.open();
         await site.page.getByRole('link', { name: 'Version history' }).click();
         if (leave) {
+          await site.page.waitForURL(url => url.pathname === '/versions');
           await site.page.getByRole('banner').getByRole('link').click();
+          await site.page.waitForURL(origin + '/');
           await site.editor.waitFor();
           await site.ready();
           await site.editor.fill(newer);
