@@ -231,14 +231,14 @@
             {#if savedDocument}<option value={savedDocument.revision}></option>{/if}
           </select>
         {/key}
-        <p class="feedback" role="status">{saving ? 'Saving…' : saveError ? '' : edited ? 'Unsaved changes' : savedDocument ? 'Saved' : ''}</p>
-        <p class="feedback" role="alert">
+        <p role="status">{saving ? 'Saving…' : saveError ? '' : edited ? 'Unsaved changes' : savedDocument ? 'Saved' : ''}</p>
+        <p role="alert">
           {#if saveError}
             {firstSave && !unavailable ? 'Create document failed.' : 'Save failed.'} {saveError.message} {saveError.requestId ? 'Request ID' : 'Editor request ID'} <code>{saveError.requestId ?? data.requestId}</code>
           {/if}
         </p>
         <div class="actions">
-          {#if canEdit}<button type="submit" aria-disabled={saving}>{saveError?.retrySave ? (firstSave ? 'Retry creating document' : 'Retry save') : firstSave ? 'Create document' : 'Save changes'}</button>{/if}
+          {#if canEdit}<button aria-disabled={saving}>{saveError?.retrySave ? (firstSave ? 'Retry creating document' : 'Retry save') : firstSave ? 'Create document' : 'Save changes'}</button>{/if}
           {#if saveError && memberCanEdit}<a href="/" data-sveltekit-reload onclick={reopen}>Reopen saved document</a>{/if}
         </div>
         {#if (deniedSave?.canExport ?? data.canExport) && (savedDocument || (form?.message && !unavailable))}
@@ -260,7 +260,7 @@
         <p id="import-help">HTML imports keep text, links, lists, and basic formatting. Markdown imports display raw HTML as text.</p>
         <input type="hidden" name="revision" value={savedDocument?.revision ?? ''} />
         <input type="hidden" name="account" value={data.account} />
-        <button type="submit" disabled={saving || edited || !!saveError}>
+        <button disabled={saving || edited || !!saveError}>
           {savedDocument ? 'Replace with imported file' : 'Import document'}
         </button>
         {#if edited || saveError}<p>Save your changes or reopen the saved document before importing.</p>{/if}
@@ -280,7 +280,7 @@
         <form method="POST" action={documentAction('delete', savedDocument.id)} aria-label="Delete saved document">
           <input type="hidden" name="revision" value={savedDocument.revision} />
           <label><input type="checkbox" name="confirm" value="yes" required /> Permanently delete this document and all saved versions.</label>
-          <button type="submit">Delete permanently</button>
+          <button>Delete permanently</button>
         </form>
       </details>
     {/if}
@@ -312,5 +312,5 @@
   .editor :global(button), .editor :global(.actions a) { min-block-size: 3rem; }
   .editor :global(.actions a) { display: inline-flex; align-items: center; }
   .editor :global(.actions) { display: flex; flex-wrap: wrap; gap: var(--suite-space-2); margin-block: var(--suite-space-2); }
-  .editor :global(.actions:empty), .editor :global(.feedback:empty) { margin: 0; }
+  .editor :global(.actions:empty), .editor :global(form p[role]:empty) { margin: 0; }
 </style>
