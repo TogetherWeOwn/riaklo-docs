@@ -1,8 +1,7 @@
 <script module lang="ts">
   // Only the browser submits. This counter spans editor visits in the same tab, so even two
   // retries that couldn't replace the same stored copy have distinct owners.
-  let latestSubmission = 0;
-  let awaitingSave: string | undefined;
+  let latestSubmission: { pending?: string } | undefined;
   let refreshReopenedEditor: (() => void) | undefined;
   let lateSave: { scope: string; revision: string; pending: string } | undefined;
 </script>
@@ -80,7 +79,7 @@
     if (savedDocument?.body === pending.body) {
       // The save is confirmed, as if its reply had arrived. Text typed from here on is an ordinary edit.
       confirmed = { data, document: savedDocument };
-      if (awaitingSave !== JSON.stringify(pending)) forgetPendingSave();
+      if (latestSubmission?.pending !== JSON.stringify(pending)) forgetPendingSave();
       return;
     }
     draft = { data, body: pending.body };
@@ -95,8 +94,8 @@
     saveRequestError = {
       retrySave: retry,
       recovered: true,
-      message: !memberCanEdit ? `You cannot save right now. ${copy}`
-        : gone ? `This document is no longer available. ${copy}`
+      message: !memberCanEdit || gone
+        ? (memberCanEdit ? 'This document is no longer available. ' : 'You cannot save right now. ') + copy
         : retry ? 'Your previous save was interrupted. Retry to save. Reopening discards your draft.'
         : 'A newer revision exists. Copy your draft, then reopen and retry.'
     };
@@ -121,9 +120,9 @@
       target,
       sent: [...new Set([...formData.getAll('sent'), formData.get('save')].map(String))]
     };
-    const submission = ++latestSubmission;
     const pending = remember(body);
-    awaitingSave = pending;
+    const submission = { pending };
+    latestSubmission = submission;
     saveId = crypto.randomUUID();
     saveRequestError = undefined;
     saving = true;
@@ -131,7 +130,7 @@
       // Only retire the exact entry held at submission, including the sign-in, save IDs and text.
       const head = result.type === 'success' && result.data?.savedHead as Omit<Document, 'body'>;
       const latest = submission === latestSubmission;
-      if (latest) awaitingSave = undefined;
+      if (latest) latestSubmission = undefined;
       const retired = head && pending && latest && forgetPendingSave(pending);
       // A later page owns its own editor, including any save in progress.
       if (!editor || data !== submittedData) {
@@ -192,7 +191,7 @@
 </svelte:head>
 
 <div class="editor">
-  <h1 id="editor-heading">Your document</h1>
+  <h1 id="editor">Your document</h1>
   {#if !data.enabled}
     <p>The editor is currently unavailable. Request ID <code>{data.requestId}</code></p>
   {:else}
@@ -201,7 +200,7 @@
     {/if}
     {#if data.readOnlyMessage}<p>{data.readOnlyMessage}</p>{/if}
     {#if signedIn || form?.message}
-      <form method="POST" action={documentAction('save', target)} aria-labelledby="editor-heading" use:enhance={save}>
+      <form method="POST" action={documentAction('save', target)} aria-labelledby="editor" use:enhance={save}>
         <label for="document">Document Markdown</label>
         <!-- Until a save is confirmed, the stored copy follows the typed text, so it is never older than what the member saw. -->
         <textarea bind:this={editor} id="document" name={field('body')} rows="16" spellcheck="true" readonly={!canEdit || saving}
@@ -246,9 +245,9 @@
         action={documentAction('import', savedDocument?.id)}>
         <label for="import-file">Markdown or HTML file (up to 1 MB)</label>
         {#key data.account}
-          <input id="import-file" name={field('file')} type="file" aria-describedby="import-format-help" accept=".md,.markdown,.htm,.html" required />
+          <input id="import-file" name={field('file')} type="file" aria-describedby="import-help" accept=".md,.markdown,.htm,.html" required />
         {/key}
-        <p id="import-format-help">HTML imports keep text, links, lists, and basic formatting. Markdown imports display raw HTML as text.</p>
+        <p id="import-help">HTML imports keep text, links, lists, and basic formatting. Markdown imports display raw HTML as text.</p>
         <input type="hidden" name="revision" value={savedDocument?.revision ?? ''} />
         <input type="hidden" name="account" value={data.account} />
         <button type="submit" disabled={saving || edited || !!saveError}>
