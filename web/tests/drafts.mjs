@@ -247,6 +247,54 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       assert.equal(await site.editor.inputValue(), 'First version');
     });
 
+    for (const leave of [false, true]) {
+      await scenario(`a restore submitted twice with ${leave ? 'navigation away' : 'the history page open'}`, async site => {
+        await site.createDocument();
+        await site.editor.fill(older);
+        await site.button('Save changes').click();
+        await site.saved();
+        await site.open();
+        await site.page.getByRole('link', { name: 'Version history' }).click();
+        const select = site.page.locator('select[name="restore"]');
+        const version = await select.locator('option').nth(1).getAttribute('value');
+        await select.selectOption(version);
+        let requests = 0;
+        const isRestore = request => request.method() === 'POST' && new URL(request.url()).search.startsWith('?/restore');
+        site.page.on('request', request => { if (isRestore(request)) requests++; });
+        const started = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        access.beforePut = () => {
+          started.resolve();
+          return release.promise;
+        };
+        try {
+          const response = site.page.waitForResponse(item => isRestore(item.request()));
+          await select.evaluate(field => {
+            field.form.requestSubmit();
+            field.form.requestSubmit();
+          });
+          await started.promise;
+          if (leave) {
+            await site.page.getByRole('banner').getByRole('link').click();
+            await site.page.waitForURL(origin + '/');
+          }
+          release.resolve();
+          assert.equal((await response).status(), 200);
+          if (!leave) await site.page.waitForURL(url => url.searchParams.has('document'));
+          await site.ready();
+          assert.equal(requests, 1, 'Only one restore reaches the server');
+          if (leave) {
+            assert.equal(site.page.url(), origin + '/', 'The late response leaves navigation alone');
+            await site.open();
+          }
+          assert.equal(await site.editor.inputValue(), 'First version');
+        } finally {
+          release.resolve();
+          access.beforePut = undefined;
+        }
+      });
+    }
+
     await scenario('a link after a reload settled a lost reply', async site => {
       await site.createDocument();
       await site.editor.fill(older);
@@ -485,5 +533,5 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       await site.button('Retry save').click();
       await site.saved();
     });
-  });
+  }, { versionHistory: true });
 });

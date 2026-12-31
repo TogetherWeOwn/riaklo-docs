@@ -7,11 +7,20 @@
   const back = $derived(`/?document=${data.head.id}`);
   const restore = $derived(`/versions?/restore&document=${data.head.id}`);
 
-  const restoreVersion: SubmitFunction = () => {
-    const pending = pendingSaveForDocument(data.draftScope, data.head.id);
+  let restoring = $state(false);
+  const restoreVersion: SubmitFunction = ({ cancel, formElement }) => {
+    if (restoring) return cancel();
+    restoring = true;
+    const head = data.head;
+    const pending = pendingSaveForDocument(data.draftScope, head.id);
     return async ({ result, update }) => {
-      if (result.type === 'redirect' && pending) forgetPendingSave(pending);
-      await update();
+      try {
+        if (!formElement.isConnected || data.head !== head) return;
+        if (result.type === 'redirect' && pending) forgetPendingSave(pending);
+        await update();
+      } finally {
+        restoring = false;
+      }
     };
   };
 </script>
@@ -38,7 +47,7 @@
       {/each}
     </select>
     <p>Restoring replaces any unsaved changes to this document in this tab.</p>
-    <button type="submit">Restore as a new save</button>
+    <button type="submit" disabled={restoring}>Restore as a new save</button>
   </form>
 {:else}
   <ul>
