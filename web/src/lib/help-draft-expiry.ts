@@ -1,4 +1,4 @@
-(() => {
+export const helpDraftExpiry = `(() => {
   try {
     const key = 'editor-pending-save';
     const entry = sessionStorage.getItem(key);
@@ -12,4 +12,4 @@
   } catch {
     // Help remains available when the browser disables storage.
   }
-})();
+})();`;
