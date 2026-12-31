@@ -2,6 +2,7 @@
   try {
     const key = 'editor-pending-save';
     const entry = sessionStorage.getItem(key);
+    if (!entry) return;
     const expires = JSON.parse(entry)?.expires;
     if (!Number.isFinite(expires)) return;
     const forget = () => {
