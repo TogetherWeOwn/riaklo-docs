@@ -39,14 +39,11 @@
   const firstSave = $derived(!target && !revision);
   const saveError = $derived(saveRequestError ?? (form?.message ? form : undefined));
 
-  function remember(body = draftBody, expires?: number) {
-    return rememberPendingSave(form?.scope ?? data.draftScope, { revision, target, sent, unavailable, body }, expires);
-  }
-
-  function preserveDeadline() {
-    const pending = readPendingSave(form?.scope ?? data.draftScope);
-    const expires = pending?.body === draftBody ? pending.expires : attempt?.body === draftBody ? attempt.expires : undefined;
-    remember(draftBody, expires);
+  function remember(body = draftBody, preserve = false) {
+    const scope = form?.scope ?? data.draftScope;
+    const pending = preserve ? readPendingSave(scope) : undefined;
+    const expires = pending?.body === body ? pending.expires : preserve && attempt?.body === body ? attempt.expires : undefined;
+    return rememberPendingSave(scope, { revision, target, sent, unavailable, body }, expires);
   }
 
   // A link replaces the editor. While saving, the editor is read-only and its exact draft is already
@@ -54,7 +51,7 @@
   beforeNavigate(({ willUnload }) => {
     const unchanged = attempt?.body === draftBody;
     if (unchanged && (sent.length || !memberCanEdit || unavailable)) return;
-    if (edited && !saving && !willUnload) preserveDeadline();
+    if (edited && !saving && !willUnload) remember(draftBody, true);
   });
 
   afterNavigate(() => {
@@ -100,7 +97,7 @@
   // The connection can still be down, so text without a confirmed save goes along to the reopened page.
   // That page compares it with the saved document. Its own link then discards it.
   function reopen() {
-    if (saveError?.retrySave && !saveRequestError?.recovered) preserveDeadline();
+    if (saveError?.retrySave && !saveRequestError?.recovered) remember(draftBody, true);
     else forgetPendingSave();
   }
 
@@ -159,8 +156,13 @@
       }
     };
   };
-  const exportLink = $derived(savedDocument ? `&document=${savedDocument.id}` : '');
-</script>
+  function exportHref(format: string) {
+    return '/export?format=' + format + (savedDocument ? '&document=' + savedDocument.id : '');
+  }
+
+  function documentAction(action: string, id?: string) {
+    return '/?/' + action + (id ? '&document=' + id : '');
+  }</script>
 
 <svelte:head>
   <title>{data.appName}</title>
@@ -170,7 +172,7 @@
 </svelte:head>
 
 <div class="editor">
-  <h1 id="editor-heading">Your document</h1>
+  <h1 id="editor">Your document</h1>
   {#if !data.enabled}
     <p>The editor is currently unavailable. Request ID <code>{data.requestId}</code></p>
   {:else}
@@ -179,7 +181,7 @@
     {/if}
     {#if data.readOnlyMessage}<p>{data.readOnlyMessage}</p>{/if}
     {#if signedIn || form?.message}
-      <form method="POST" action={target ? `/?/save&document=${target}` : '/?/save'} aria-labelledby="editor-heading" use:enhance={save}>
+      <form method="POST" action={documentAction('save', target)} aria-labelledby="editor" use:enhance={save}>
         <label for="document">Document Markdown</label>
         <!-- Until a save is confirmed, the stored copy follows the typed text, so it is never older than what the member saw. -->
         <textarea bind:this={editor} id="document" name={field('body')} rows="16" spellcheck="true" readonly={!canEdit || saving}
@@ -212,21 +214,21 @@
         </div>
         {#if (deniedSave?.canExport ?? data.canExport) && (savedDocument || (form?.message && !unavailable))}
           <nav class="actions" aria-label="Export saved document">
-            <a href={`/export?format=txt${exportLink}`} download="document.txt">Export text</a>
-            <a href={`/export?format=md${exportLink}`} download="document.md">Export Markdown</a>
-            <a href={`/export?format=html${exportLink}`} download="document.html">Export HTML</a>
+            <a href={exportHref('txt')} download="document.txt">Export text</a>
+            <a href={exportHref('md')} download="document.md">Export Markdown</a>
+            <a href={exportHref('html')} download="document.html">Export HTML</a>
           </nav>
         {/if}
       </form>
     {/if}
     {#if canEdit}
       <form method="POST" enctype="multipart/form-data"
-        action={savedDocument ? `/?/import&document=${savedDocument.id}` : '/?/import'}>
+        action={documentAction('import', savedDocument?.id)}>
         <label for="import-file">Markdown or HTML file (up to 1 MB)</label>
         {#key data.account}
-          <input id="import-file" name={field('file')} type="file" aria-describedby="import-format-help" accept=".md,.markdown,.htm,.html" required />
+          <input id="import-file" name={field('file')} type="file" aria-describedby="import-help" accept=".md,.markdown,.htm,.html" required />
         {/key}
-        <p id="import-format-help">HTML imports keep text, links, lists, and basic formatting. Markdown imports display raw HTML as text.</p>
+        <p id="import-help">HTML imports keep text, links, lists, and basic formatting. Markdown imports display raw HTML as text.</p>
         <input type="hidden" name="revision" value={savedDocument?.revision ?? ''} />
         <input type="hidden" name="account" value={data.account} />
         <button type="submit" disabled={saving || edited || !!saveError}>
@@ -246,7 +248,7 @@
     {#if savedDocument && canEdit && data.canDelete && !saving}
       <details>
         <summary>Delete saved document</summary>
-        <form method="POST" action={`/?/delete&document=${savedDocument.id}`} aria-label="Delete saved document">
+        <form method="POST" action={documentAction('delete', savedDocument.id)} aria-label="Delete saved document">
           <input type="hidden" name="revision" value={savedDocument.revision} />
           <label><input type="checkbox" name="confirm" value="yes" required /> Permanently delete this document and all saved versions.</label>
           <button type="submit">Delete permanently</button>
