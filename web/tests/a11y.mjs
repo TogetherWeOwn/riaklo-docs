@@ -352,7 +352,7 @@ await runEditorAudit(async ({ page, context, open, audit, signInAs, access, hold
     await access.deleteDocument();
     await save.click();
     await unavailable.waitFor();
-    await page.waitForFunction(() => document.activeElement?.id === 'document');
+    await editor.and(page.locator(':focus')).waitFor();
     await assertFocused(editor);
     for (const revisit of round !== 'stay' ? [() => page.reload(), () => home.click()] : []) {
       await revisit();

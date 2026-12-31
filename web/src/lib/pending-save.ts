@@ -1,6 +1,14 @@
 const key = 'editor-pending-save';
 const lifetime = 15 * 60 * 1000;
 let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+let checkExpiry: (() => void) | undefined;
+
+// A suspended tab may resume before its timeout runs, including on an in-app Help page.
+if (typeof window !== 'undefined') {
+  for (const event of ['pageshow', 'visibilitychange', 'focus', 'resume']) {
+    window.addEventListener(event, () => checkExpiry?.(), true);
+  }
+}
 
 /** A save without a confirmation: what it was aimed at, and why it was refused if that is known. */
 export interface SaveAttempt {
@@ -17,17 +25,40 @@ export interface SaveAttempt {
 /** The newest text the member typed, with the save it still needs. A tab stores one. */
 interface PendingSave extends SaveAttempt {
   body: string;
-  expires?: number;
 }
 
 function stored() {
   return sessionStorage.getItem(key) ?? 'null';
 }
 
-function scheduleExpiry(value: string, expires: number) {
-  clearTimeout(expiryTimer);
-  const remaining = Math.min(lifetime, expires - Date.now());
-  expiryTimer = setTimeout(() => forgetPendingSave(value), Math.max(0, remaining));
+// Persist wall time for reloads. Within the page the monotonic deadline can only move
+// earlier, so correcting the clock after cleanup cannot revive the text on retry.
+export function draftDeadline(expires = Date.now() + lifetime) {
+  let end = performance.now() + lifetime;
+  return {
+    expires,
+    remaining() {
+      const now = performance.now();
+      end = Math.min(end, now + (expires - Date.now()));
+      return end - now;
+    }
+  };
+}
+
+type Deadline = ReturnType<typeof draftDeadline>;
+
+function scheduleExpiry(value: string, deadline: Deadline) {
+  checkExpiry = function check() {
+    clearTimeout(expiryTimer);
+    const remaining = deadline.remaining();
+    // Check periodically for a forward clock jump even if the tab stays active.
+    if (remaining > 0) expiryTimer = setTimeout(check, Math.min(remaining, 60_000));
+    else {
+      checkExpiry = undefined;
+      forgetPendingSave(value);
+    }
+  };
+  checkExpiry();
 }
 
 export function forgetPendingSave(expected?: string) {
@@ -35,19 +66,20 @@ export function forgetPendingSave(expected?: string) {
     if (!expected || stored() === expected) {
       sessionStorage.removeItem(key);
       clearTimeout(expiryTimer);
+      checkExpiry = undefined;
     }
   } catch {
     // Browsers can disable storage. The open editor still keeps the draft.
   }
 }
 
-export function rememberPendingSave(scope: string | undefined, draft: PendingSave, expires = Date.now() + lifetime) {
-  if (!scope || expires <= Date.now()) return;
+export function rememberPendingSave(scope: string | undefined, draft: PendingSave, deadline: Deadline) {
+  if (!scope || deadline.remaining() <= 0) return;
   try {
-    const value = JSON.stringify({ ...draft, scope, expires });
+    const value = JSON.stringify({ ...draft, scope, expires: deadline.expires });
     try {
       sessionStorage.setItem(key, value);
-      scheduleExpiry(value, expires);
+      scheduleExpiry(value, deadline);
       return value;
     } catch {
       // When the retry doesn't fit, it still supersedes the last stored attempt in this sign-in
@@ -55,7 +87,7 @@ export function rememberPendingSave(scope: string | undefined, draft: PendingSav
       const previous = stored();
       const pending = JSON.parse(previous);
       if (pending?.scope === scope && draft.sent.includes(pending.sent.at(-1))) {
-        if (Number.isFinite(pending.expires)) scheduleExpiry(previous, pending.expires);
+        if (Number.isFinite(pending.expires)) scheduleExpiry(previous, draftDeadline(pending.expires));
         return previous;
       }
     }
@@ -64,14 +96,15 @@ export function rememberPendingSave(scope: string | undefined, draft: PendingSav
   }
 }
 
-export function readPendingSave(scope: string | undefined): PendingSave | undefined {
+export function readPendingSave(scope: string | undefined): (PendingSave & { deadline: Deadline }) | undefined {
   try {
     const snapshot = stored();
     const value = JSON.parse(snapshot);
     if (scope && value?.scope === scope && Number.isFinite(value.expires) && value.expires > Date.now()
       && typeof value.revision === 'string' && typeof value.body === 'string'
       && Array.isArray(value.sent)) {
-      scheduleExpiry(snapshot, value.expires);
+      value.deadline = draftDeadline(value.expires);
+      scheduleExpiry(snapshot, value.deadline);
       return value;
     }
   } catch {

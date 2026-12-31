@@ -5,10 +5,27 @@ export const helpDraftExpiry = `(() => {
     if (!entry) return;
     const expires = JSON.parse(entry)?.expires;
     if (!Number.isFinite(expires)) return;
-    const forget = () => {
-      if (sessionStorage.getItem(key) === entry) sessionStorage.removeItem(key);
+    const end = performance.now() + Math.min(15 * 60 * 1000, expires - Date.now());
+    const events = new AbortController();
+    let timer;
+    const check = () => {
+      clearTimeout(timer);
+      const remaining = Math.min(end - performance.now(), expires - Date.now());
+      if (remaining > 0) {
+        timer = setTimeout(check, Math.min(remaining, 60000));
+        return;
+      }
+      events.abort();
+      try {
+        if (sessionStorage.getItem(key) === entry) sessionStorage.removeItem(key);
+      } catch {
+        // Storage may have been disabled while Help was open.
+      }
     };
-    setTimeout(forget, Math.max(0, Math.min(15 * 60 * 1000, expires - Date.now())));
+    for (const event of ['pageshow', 'visibilitychange', 'focus', 'resume']) {
+      window.addEventListener(event, check, { capture: true, signal: events.signal });
+    }
+    check();
   } catch {
     // Help remains available when the browser disables storage.
   }

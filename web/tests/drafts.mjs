@@ -225,6 +225,103 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       }
     }
 
+    const storedDraft = site => site.page.evaluate(() => JSON.parse(sessionStorage.getItem('editor-pending-save')));
+    async function interruptSave(site) {
+      await site.createDocument();
+      await site.page.clock.install();
+      await site.editor.fill(older);
+      await site.dropSave();
+      await site.button('Save changes').click();
+      await site.says('The save could not be confirmed.');
+      const pending = await storedDraft(site);
+      assert.equal(pending.body, older);
+      return pending.expires;
+    }
+
+    async function visitHelp(site) {
+      await site.page.getByRole('link', { name: 'Help and FAQs' }).click();
+      await site.editor.waitFor({ state: 'detached' });
+    }
+
+    await scenario('Help cannot revive an expired interrupted save', async site => {
+      await interruptSave(site);
+      await site.page.clock.fastForward(16 * 60 * 1000);
+      assert.equal(await storedDraft(site), null);
+      assert.equal(await site.editor.inputValue(), older, 'The open editor still holds the text');
+      await visitHelp(site);
+      assert.equal(await storedDraft(site), null);
+      await site.page.goBack();
+      await site.ready();
+      assert.equal(await site.editor.inputValue(), 'First version');
+    });
+
+    await scenario('an edit after expiry gets its own deadline, unchanged by Help', async site => {
+      await interruptSave(site);
+      await site.page.clock.fastForward(16 * 60 * 1000);
+      await site.editor.fill(newer);
+      const edited = await storedDraft(site);
+      assert.equal(edited.body, newer);
+      await site.page.clock.fastForward(14 * 60 * 1000);
+      await visitHelp(site);
+      assert.deepEqual(await storedDraft(site), edited);
+      await site.page.clock.fastForward(2 * 60 * 1000);
+      assert.equal(await storedDraft(site), null);
+    });
+
+    for (const [where, event] of [['editor', 'visibilitychange'], ['Help', 'focus'], ['reloaded Help', 'pageshow']]) {
+      await scenario(`a suspended timer on ${where} checks expiry on ${event}`, async site => {
+        const expires = await interruptSave(site);
+        if (where !== 'editor') await visitHelp(site);
+        if (where === 'reloaded Help') await site.page.reload();
+        // Move wall time across the deadline without firing the timeout.
+        await site.page.clock.setSystemTime(expires + 1000);
+        await site.page.evaluate(name => {
+          const target = name === 'visibilitychange' ? document : window;
+          target.dispatchEvent(new Event(name));
+        }, event);
+        assert.equal(await storedDraft(site), null);
+        if (where === 'editor') {
+          // Correcting the clock after cleanup must not make the expired text eligible again.
+          await site.page.clock.setSystemTime(expires - 10 * 60 * 1000);
+          await site.dropSave();
+          await site.button('Retry save').click();
+          await site.says('The save could not be confirmed.');
+          assert.equal(await storedDraft(site), null);
+          await visitHelp(site);
+          assert.equal(await storedDraft(site), null);
+        }
+      });
+    }
+
+    await scenario('a backward clock change cannot revive an expired draft through Reopen', async site => {
+      const expires = await interruptSave(site);
+      await site.page.clock.setSystemTime(expires - 25 * 60 * 1000);
+      await site.page.clock.fastForward(16 * 60 * 1000);
+      assert.equal(await storedDraft(site), null);
+      await site.page.getByRole('link', { name: 'Reopen saved document' }).click();
+      await site.ready();
+      assert.equal(await site.editor.inputValue(), 'First version');
+    });
+
+    await scenario('a backward clock change cannot revive an expired draft on retry', async site => {
+      const expires = await interruptSave(site);
+      await site.page.clock.setSystemTime(expires - 25 * 60 * 1000);
+      await site.page.clock.fastForward(16 * 60 * 1000);
+      assert.equal(await storedDraft(site), null);
+      await site.dropSave();
+      await site.button('Retry save').click();
+      await site.says('The save could not be confirmed.');
+      assert.equal(await storedDraft(site), null);
+    });
+
+    await scenario('a suspended timer catches a clock jump without a lifecycle event', async site => {
+      const expires = await interruptSave(site);
+      await visitHelp(site);
+      await site.page.clock.setSystemTime(expires + 1000);
+      await site.page.clock.fastForward(60_000);
+      assert.equal(await storedDraft(site), null);
+    });
+
     await scenario('a draft expires while Help stays open', async site => {
       const storageKey = 'editor-pending-save';
       await site.createDocument();

@@ -7,7 +7,7 @@
 <script lang="ts">
   import { enhance, type SubmitFunction } from '$app/forms';
   import { afterNavigate, beforeNavigate } from '$app/navigation';
-  import { forgetPendingSave, readPendingSave, rememberPendingSave, type SaveAttempt } from '#lib/pending-save.ts';
+  import { draftDeadline, forgetPendingSave, readPendingSave, rememberPendingSave, type SaveAttempt } from '#lib/pending-save.ts';
   import type { Document } from '#lib/server/document.ts';
   import type { PageProps } from './$types';
 
@@ -17,7 +17,7 @@
   const signedIn = $derived(deniedSave?.signedIn ?? data.signedIn);
   let saveRequestError = $state.raw<{ message: string; requestId?: string; retrySave: boolean; recovered?: boolean }>();
   // The save this page sent or recovered. Without one, the page can itself be the answer to a refused save.
-  let attempt = $state.raw<SaveAttempt & { body?: string; expires?: number }>();
+  let attempt = $state.raw<SaveAttempt>();
   const current = $derived<Partial<SaveAttempt>>(attempt ?? form ?? {});
   const unavailable = $derived(current.unavailable);
   const memberCanEdit = $derived(!deniedSave && data.canEdit);
@@ -39,25 +39,30 @@
   const firstSave = $derived(!target && !revision);
   const saveError = $derived(saveRequestError ?? (form?.message ? form : undefined));
 
-  function remember(body = draftBody, preserve = false) {
-    const scope = form?.scope ?? data.draftScope;
-    const pending = preserve ? readPendingSave(scope) : undefined;
-    const expires = pending?.body === body ? pending.expires : preserve && attempt?.body === body ? attempt.expires : undefined;
-    return rememberPendingSave(scope, { revision, target, sent, unavailable, body }, expires);
+  // The text outlives its stored copy. Only a change to the text starts another lifetime.
+  let deadline: ReturnType<typeof draftDeadline> | undefined;
+  function remember(body = draftBody) {
+    deadline ??= draftDeadline();
+    return rememberPendingSave(form?.scope ?? data.draftScope, { revision, target, sent, unavailable, body }, deadline);
   }
 
-  // A link replaces the editor. While saving, the editor is read-only and its exact draft is already
-  // stored. Refreshing its expiry here would keep the reply from recognizing it.
+  function edit(body: string) {
+    if (body === draftBody) return;
+    draft = { data, body };
+    if (deadline) deadline = draftDeadline();
+    if (sent.length) remember(body);
+  }
+
+  // Only unsent text needs storing on a link. An interrupted save already follows each edit.
   beforeNavigate(({ willUnload }) => {
-    const unchanged = attempt?.body === draftBody;
-    if (unchanged && (sent.length || !memberCanEdit || unavailable)) return;
-    if (edited && !saving && !willUnload) remember(draftBody, true);
+    if (edited && canEdit && !sent.length && !willUnload) remember();
   });
 
   afterNavigate(() => {
     // These belong to the page before this one. The new page has its own saved document and revision.
     saveRequestError = undefined;
     attempt = undefined;
+    deadline = undefined;
     saving = false;
     // While the site is off, the page does not know whose draft it is. The draft waits.
     if (!data.enabled) return;
@@ -76,6 +81,7 @@
       return;
     }
     draft = { data, body: pending.body };
+    deadline = pending.deadline;
     attempt = pending;
     // Nothing was sent, so this is only typed text and the page holds it again. While the member cannot edit, the stored
     // draft stays, because that may change soon.
@@ -97,8 +103,7 @@
   // The connection can still be down, so text without a confirmed save goes along to the reopened page.
   // That page compares it with the saved document. Its own link then discards it.
   function reopen() {
-    if (saveError?.retrySave && !saveRequestError?.recovered) remember(draftBody, true);
-    else forgetPendingSave();
+    if (!saveError?.retrySave || saveRequestError?.recovered) forgetPendingSave();
   }
 
   const save: SubmitFunction = ({ formData, cancel }) => {
@@ -138,6 +143,7 @@
           confirmed = { data, document: { ...head, body } };
           draft = undefined;
           attempt = undefined;
+          deadline = undefined;
         }
         const focused = document.activeElement;
         await update({ refreshAll: false, reset: false, navigate: false });
@@ -181,12 +187,11 @@
     {/if}
     {#if data.readOnlyMessage}<p>{data.readOnlyMessage}</p>{/if}
     {#if signedIn || form?.message}
-      <form method="POST" action={documentAction('save', target)} aria-labelledby="doc" use:enhance={save}>
+      <form method="POST" action={documentAction('save', target)} aria-labelledby="doc" {@attach node => enhance(node, save).destroy}>
         <label for="text">Document Markdown</label>
         <!-- Until a save is confirmed, the stored copy follows the typed text, so it is never older than what the member saw. -->
         <textarea bind:this={editor} id="text" name={field('body')} rows="16" spellcheck="true" readonly={!canEdit || saving}
-          oninput={() => sent.length && remember(editor?.value)}
-          bind:value={() => draftBody, (body) => draft = { data, body }}></textarea>
+          bind:value={() => draftBody, edit}></textarea>
         <input type="hidden" name="save" value={saveId} />
         <input type="hidden" name="account" value={data.account} />
         {#each sent as id (id)}<input type="hidden" name="sent" value={id} />{/each}
