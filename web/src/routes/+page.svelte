@@ -2,7 +2,7 @@
   // Only the browser submits. This identity spans editor visits in the same tab, so even two
   // retries that couldn't replace the same stored copy have distinct owners.
   let latestSubmission: { pending?: string } | undefined;
-  let lateSave = $state.raw<{ id: string; revision: string; scope?: string }>();
+  let lateSave = $state.raw<{ id: string; revision: string; scope?: string; creating: boolean }>();
 </script>
 
 <script lang="ts">
@@ -62,10 +62,13 @@
   // read-only editor may refresh. Reread the head in place so keyboard focus stays put.
   $effect(() => {
     if (!lateSave) return;
-    const { id, revision, scope } = lateSave;
+    const { id, revision, scope, creating } = lateSave;
     lateSave = undefined;
-    if (data.readOnlyMessage && scope === data.draftScope
-      && savedDocument?.id === id && savedDocument.revision !== revision) {
+    // A read that beat the first write has no document ID to match yet.
+    const stale = savedDocument
+      ? savedDocument.id === id && savedDocument.revision !== revision
+      : creating && !data.document;
+    if (data.readOnlyMessage && scope === data.draftScope && stale) {
       resetAttempt();
       void refreshAll();
     }
@@ -122,6 +125,7 @@
     if (saving || !canEdit) return cancel();
     const body = String(formData.get(field('body')) ?? '').replaceAll('\r\n', '\n');
     const submittedData = data;
+    const creating = firstSave;
     formData.set('confirmation', 'inline');
     attempt = {
       revision: String(formData.get('revision') ?? ''),
@@ -142,7 +146,7 @@
       const retired = head && pending && latest && forgetPendingSave(pending);
       // A later page owns its own editor, including any save in progress.
       if (!editor || data !== submittedData) {
-        if (retired) lateSave = { ...head, scope: submittedData.draftScope };
+        if (retired) lateSave = { ...head, scope: submittedData.draftScope, creating };
         return;
       }
       try {

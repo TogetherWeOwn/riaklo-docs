@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { assertFocused, tabTo } from './a11y-site.mjs';
+import { assertFocused, downloadWithKeyboard, tabTo } from './a11y-site.mjs';
 import { withEditorSite } from './editor-site.mjs';
 
 const older = 'Older text';
@@ -474,6 +474,112 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       });
     }
 
+    function trackReads(page) {
+      const reads = [];
+      page.on('request', request => {
+        const path = new URL(request.url()).pathname;
+        if (request.isNavigationRequest() || path === '/__data.json') reads.push(path);
+      });
+      return reads;
+    }
+
+    for (const [storage, expected] of [
+      ['available', finalText], ['full', undefined], ['partly freed', finalText],
+      ['short draft only', older], ['return read pending', finalText]
+    ]) {
+      await scenario(`a late first create updates the empty read-only editor (${storage})`, async site => {
+        const { page, editor } = site;
+        const retry = storage === 'partly freed' || storage === 'short draft only';
+        if (storage === 'partly freed') await page.evaluate(() => sessionStorage.setItem('reserve', 'x'.repeat(512)));
+        if (storage === 'full' || storage === 'partly freed') await fillStorage(site);
+        if (retry) {
+          await editor.fill(older);
+          await site.dropSave();
+          await site.button('Create document').click();
+          await site.says('The save could not be confirmed.');
+          if (storage === 'partly freed') {
+            assert.equal(await storedDraft(site), null);
+            await page.evaluate(() => sessionStorage.removeItem('reserve'));
+          } else await fillStorage(site);
+        }
+        await editor.fill(finalText);
+        const revision = await page.locator('input[name="save"]').inputValue();
+        const put = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        try {
+          access.beforePut = () => {
+            put.resolve();
+            return release.promise;
+          };
+          const reply = page.waitForResponse(response => isSave(new URL(response.url())));
+          await site.button(retry ? 'Retry creating document' : 'Create document').click();
+          await put.promise;
+          assert.equal(await access.countDocuments(), 0);
+          assert.equal((await storedDraft(site))?.body, expected);
+          access.readOnly = true;
+          const reads = trackReads(page);
+          const racing = storage === 'return read pending';
+          if (racing) {
+            // An empty document has no object GET to hold. Pause the completed page read instead.
+            await page.evaluate(() => {
+              const send = window.fetch;
+              window.fetch = async (...args) => {
+                const response = await send(...args);
+                if (new URL(response.url).pathname === '/__data.json') {
+                  window.fetch = send;
+                  await new Promise(resolve => { window.releaseRead = resolve; });
+                }
+                return response;
+              };
+            });
+          }
+          const opened = site.throughHelpAndBack();
+          if (racing) await page.waitForFunction(() => window.releaseRead !== undefined);
+          else {
+            await opened;
+            assert.equal(await editor.isEditable(), false);
+            assert.equal(await editor.inputValue(), expected ?? '');
+            await tabTo(page, editor);
+          }
+          release.resolve();
+          const ack = await (await reply).json();
+          assert.equal(ack.type, 'success');
+          await page.waitForFunction(() => sessionStorage.getItem('editor-pending-save') === null);
+          if (racing) await page.evaluate(() => window.releaseRead());
+          await opened;
+          await site.saved();
+          assert.equal(await editor.inputValue(), finalText);
+          assert.equal(await editor.isEditable(), false);
+          assert.equal((await page.getByRole('alert').textContent()).trim(), '');
+          assert.equal(await page.locator('select[name="revision"]').inputValue(), revision);
+          const link = page.getByRole('link', { name: 'Export text' });
+          const id = new URL(await link.getAttribute('href'), origin).searchParams.get('document');
+          assert.ok(id && ack.data.includes(id) && ack.data.includes(revision));
+          assert.deepEqual(reads, ['/__data.json', '/__data.json']);
+          if (!racing) await assertFocused(editor);
+          assert.equal((await downloadWithKeyboard(page, link, 'document.txt')).trim(), finalText);
+        } finally {
+          release.resolve();
+          access.beforePut = undefined;
+        }
+      });
+    }
+
+    await scenario('a late edit does not refresh an empty read-only editor after deletion', async site => {
+      await site.holdSuccess();
+      await access.deleteDocument();
+      access.readOnly = true;
+      const reads = trackReads(site.page);
+      await site.page.goBack();
+      await site.says('You cannot save right now.');
+      await tabTo(site.page, site.editor);
+      await site.releaseSuccess();
+      await site.page.waitForFunction(() => sessionStorage.getItem('editor-pending-save') === null);
+      await assertFocused(site.editor);
+      assert.equal(await site.editor.inputValue(), older);
+      assert.deepEqual(reads, ['/__data.json']);
+    });
+
     for (const timing of ['on Help', 'after returning']) {
       await scenario(`a confirmation ${timing} leaves a different read-only document with identical text alone`, async site => {
         await site.holdSuccess();
@@ -482,11 +588,7 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
         await access.deleteDocument();
         await site.saveElsewhere(older, 'Create document');
         access.readOnly = true;
-        const reads = [];
-        site.page.on('request', request => {
-          const path = new URL(request.url()).pathname;
-          if (request.isNavigationRequest() || path === '/__data.json') reads.push(path);
-        });
+        const reads = trackReads(site.page);
         await site.page.goBack();
         await site.ready();
         await site.saved();
