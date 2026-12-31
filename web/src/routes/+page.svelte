@@ -67,7 +67,7 @@
     const pending = readPendingSave(data.draftScope);
     if (!pending) return;
     if (restored && !pending.unavailable && pending.target === savedDocument?.id
-      && pending.revision === restored.base && pending.snapshotId === restored.snapshot) return forgetPendingSave();
+      && pending.snapshotId === restored) return forgetPendingSave();
     if (savedDocument?.body === pending.body) {
       // The save is confirmed, as if its reply had arrived. Text typed from here on is an ordinary edit.
       confirmed = { data, document: savedDocument };

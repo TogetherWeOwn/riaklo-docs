@@ -48,9 +48,9 @@ export const load: PageServerLoad = async (event) => {
   const scope = member ? await draftScope(event) : undefined;
   const receipt = event.url.searchParams.get('restored');
   const cookie = isUuid(receipt) && '__Host-document-restore-' + receipt;
-  const [receiptScope, restoredDocument, base, restored, snapshot] = (cookie ? event.cookies.get(cookie) ?? '' : '').split('.');
+  const [receiptScope, restoredDocument, restored, snapshot] = (cookie ? event.cookies.get(cookie) ?? '' : '').split('.');
   const nativeRestore = cookie && scope && scope === receiptScope && document && restoredDocument === document.id
-    && restored === document.revision && isUuid(snapshot) ? { base, snapshot } : undefined;
+    && restored === document.revision && isUuid(snapshot) ? snapshot : undefined;
   if (cookie && nativeRestore) event.cookies.delete(cookie, { path: '/' });
   return {
     requestId,
