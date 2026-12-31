@@ -205,9 +205,9 @@
       </div>
       {#if (deniedSave?.canExport ?? data.canExport) && (savedDocument || (form?.message && !unavailable))}
         <nav class="actions" aria-label="Export saved document">
-          <a href={`/export?format=txt${exportLink}`} download="document.txt">Export text</a>
-          <a href={`/export?format=md${exportLink}`} download="document.md">Export Markdown</a>
-          <a href={`/export?format=html${exportLink}`} download="document.html">Export HTML</a>
+          <a href={`/export?format=txt${exportLink}`} download>Export text</a>
+          <a href={`/export?format=md${exportLink}`} download>Export Markdown</a>
+          <a href={`/export?format=html${exportLink}`} download>Export HTML</a>
         </nav>
       {/if}
     </form>
@@ -228,10 +228,10 @@
       {#if edited || saveError}<p>Save your changes or reopen the saved document before importing.</p>{/if}
     </form>
   {/if}
-  {#if data.deletion === 'requested'}
-    <p role="status">Deletion was requested and may take a few minutes.</p>
-  {:else if data.deletion === 'complete'}
-    <p role="status">Saved document deleted.</p>
+  {#if data.deletion === 'requested' || data.deletion === 'complete'}
+    <p role="status">{data.deletion === 'requested'
+      ? 'Deletion was requested and may take a few minutes.'
+      : 'Saved document deleted.'}</p>
   {/if}
   {#if savedDocument && data.canViewVersions && !edited && !saving && !saveError}
     <p><a href={`/versions?document=${savedDocument.id}`}>Version history</a></p>
