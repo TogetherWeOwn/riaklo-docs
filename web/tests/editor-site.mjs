@@ -103,6 +103,7 @@ async function localSite(origin, key, token, access) {
             return new Response(null, { status: 200 });
           }
           assert.equal(request.method, 'GET');
+          await access.beforeGet?.();
           return new Response(bodies.get(url.pathname), { status: bodies.has(url.pathname) ? 200 : 404 });
         }
       }

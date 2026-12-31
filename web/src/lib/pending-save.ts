@@ -24,7 +24,10 @@ function stored() {
 
 export function forgetPendingSave(expected?: string) {
   try {
-    if (!expected || stored() === expected) sessionStorage.removeItem(key);
+    if (!expected || stored() === expected) {
+      sessionStorage.removeItem(key);
+      return true;
+    }
   } catch {
     // Browsers can disable storage. The open editor still keeps the draft.
   }

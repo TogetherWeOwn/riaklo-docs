@@ -252,6 +252,43 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       }
     });
 
+    await scenario('an early save reply refreshes an editor whose old read is still loading', async site => {
+      await site.createDocument();
+      await site.editor.fill(older);
+      const put = Promise.withResolvers();
+      const get = Promise.withResolvers();
+      const releasePut = Promise.withResolvers();
+      const releaseGet = Promise.withResolvers();
+      access.beforePut = () => {
+        put.resolve();
+        return releasePut.promise;
+      };
+      try {
+        await site.button('Save changes').click();
+        await put.promise;
+        await site.page.getByRole('link', { name: 'Help and FAQs' }).click();
+        await site.editor.waitFor({ state: 'detached' });
+        access.readOnly = true;
+        access.beforeGet = () => {
+          get.resolve();
+          return releaseGet.promise;
+        };
+        const opened = site.page.goBack();
+        await get.promise;
+        releasePut.resolve();
+        await site.page.waitForFunction(() => sessionStorage.getItem('editor-pending-save') === null);
+        releaseGet.resolve();
+        await opened;
+        await site.saved();
+        assert.equal(await site.editor.inputValue(), older);
+      } finally {
+        releasePut.resolve();
+        releaseGet.resolve();
+        access.beforePut = undefined;
+        access.beforeGet = undefined;
+      }
+    });
+
     await scenario('a link after a reload settled a lost reply', async site => {
       await site.createDocument();
       await site.editor.fill(older);

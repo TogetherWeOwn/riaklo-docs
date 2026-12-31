@@ -2,7 +2,8 @@
   // Only the browser submits. This counter spans editor visits in the same tab, so even two
   // retries that couldn't replace the same stored copy have distinct owners.
   let latestSubmission = 0;
-  let refreshReopenedEditor: ((scope: string, revision: string) => void) | undefined;
+  let refreshReopenedEditor: (() => void) | undefined;
+  let lateSave: { scope: string; revision: string; submittedId: string } | undefined;
 </script>
 
 <script lang="ts">
@@ -65,7 +66,15 @@
       return;
     }
     const pending = readPendingSave(data.draftScope);
-    if (!pending) return;
+    if (data.readOnlyMessage) {
+      refreshReopenedEditor = () => {
+        if (!editor || !lateSave || lateSave.scope !== data.draftScope) return;
+        const { revision, submittedId } = lateSave;
+        lateSave = undefined;
+        if (savedDocument?.revision !== revision && (!attempt || sent.includes(submittedId))) location.reload();
+      };
+    }
+    if (!pending) return refreshReopenedEditor?.();
     if (savedDocument?.body === pending.body) {
       // The save is confirmed, as if its reply had arrived. Text typed from here on is an ordinary edit.
       confirmed = { data, document: savedDocument };
@@ -80,11 +89,6 @@
     const gone = pending.unavailable || (pending.target && pending.target !== savedDocument?.id);
     const retry = [pending.revision, ...sent].includes(savedDocument?.revision ?? '');
     const copy = 'Copy your draft to keep your changes.';
-    if (data.readOnlyMessage && sent.length) {
-      refreshReopenedEditor = (scope, revision) => {
-        if (editor && data.draftScope === scope && attempt === pending && sent.includes(revision)) location.reload();
-      };
-    }
     if (gone) attempt = { ...pending, unavailable: true };
     saveRequestError = {
       retrySave: retry,
@@ -94,6 +98,7 @@
         : retry ? 'Your previous save was interrupted. Retry to save. Reopening discards your draft.'
         : 'A newer revision exists. Copy your draft, then reopen and retry.'
     };
+    refreshReopenedEditor?.();
   });
 
   // The connection can still be down, so text without a confirmed save goes along to the reopened page.
@@ -108,6 +113,7 @@
     const body = String(formData.get(field('body')) ?? '').replaceAll('\r\n', '\n');
     const submittedData = data;
     const submittedScope = form?.scope ?? data.draftScope;
+    const submittedId = String(formData.get('save'));
     formData.set('confirmation', 'inline');
     attempt = {
       revision: String(formData.get('revision') ?? ''),
@@ -122,10 +128,13 @@
     return async ({ result, update }) => {
       // Only retire the exact entry held at submission, including the sign-in, save IDs and text.
       const head = result.type === 'success' && result.data?.savedHead as Omit<Document, 'body'>;
-      if (head && pending && submission === latestSubmission) forgetPendingSave(pending);
+      const retired = head && pending && submission === latestSubmission && forgetPendingSave(pending);
       // A later page owns its own editor, including any save in progress.
       if (!editor || data !== submittedData) {
-        if (head && submittedScope) refreshReopenedEditor?.(submittedScope, head.revision);
+        if (head && retired && submittedScope) {
+          lateSave = { scope: submittedScope, revision: head.revision, submittedId };
+          refreshReopenedEditor?.();
+        }
         return;
       }
       try {
