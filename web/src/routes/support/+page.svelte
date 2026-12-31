@@ -1,4 +1,11 @@
-<svelte:head><title>Help and FAQs</title></svelte:head>
+<script lang="ts">
+  import helpExpiry from '#lib/help-draft-expiry.js?raw';
+</script>
+
+<svelte:head>
+  <title>Help and FAQs</title>
+  {@html '<script>' + helpExpiry + '</script>'}
+</svelte:head>
 
 <h1>Help and FAQs</h1>
 

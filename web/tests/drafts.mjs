@@ -242,6 +242,37 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       assert.equal(await site.editor.inputValue(), 'First version');
     });
 
+    await scenario('reopening the editor re-arms expiry for a subsequent Help visit', async site => {
+      await site.createDocument();
+      await site.page.clock.install();
+      await site.editor.fill(newer);
+      await site.dropSave();
+      await site.button('Save changes').click();
+      await site.says('The save could not be confirmed.');
+      await site.page.clock.fastForward(10 * 60 * 1000);
+      await site.page.reload();
+      await site.ready();
+      assert.equal(await site.editor.inputValue(), newer);
+      await site.page.getByRole('link', { name: 'Help and FAQs' }).click();
+      await site.editor.waitFor({ state: 'detached' });
+      await site.page.clock.fastForward(6 * 60 * 1000);
+      assert.equal(await site.page.evaluate(() => sessionStorage.getItem('editor-pending-save')), null);
+    });
+
+    await scenario('a draft expires after reloading Help directly', async site => {
+      await site.createDocument();
+      await site.page.clock.install();
+      await site.editor.fill(newer);
+      await site.page.getByRole('link', { name: 'Help and FAQs' }).click();
+      await site.editor.waitFor({ state: 'detached' });
+      await site.page.clock.fastForward(10 * 60 * 1000);
+      await site.page.reload();
+      await site.ready();
+      assert.ok(await site.page.evaluate(() => sessionStorage.getItem('editor-pending-save')));
+      await site.page.clock.fastForward(6 * 60 * 1000);
+      assert.equal(await site.page.evaluate(() => sessionStorage.getItem('editor-pending-save')), null);
+    });
+
     await scenario('a link after a reload settled a lost reply', async site => {
       await site.createDocument();
       await site.editor.fill(older);
