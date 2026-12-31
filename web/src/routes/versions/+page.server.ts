@@ -65,8 +65,16 @@ export const actions: Actions = {
     if (response.status === 403) failRequest(event, 403, 'You do not have access to this document.');
     if (response.status === 409) failRequest(event, 409, 'A newer revision exists. Reopen version history before restoring.');
     if (!response.ok) failRequest(event, 503, unavailable);
-    const saved = await response.json().catch(() => null) as { id: string } | null;
-    if (!saved || !uuid.test(saved.id)) failRequest(event, 503, unavailable);
-    redirect(303, `/?document=${saved.id}`);
+    const saved = await response.json().catch(() => null) as { id: string; revision: string } | null;
+    if (!saved || !uuid.test(saved.id) || !uuid.test(saved.revision)) failRequest(event, 503, unavailable);
+    const destination = `/?document=${saved.id}`;
+    if (form.get('confirmation') === 'enhanced') redirect(303, destination);
+    const scope = await draftScope(event);
+    if (!scope) redirect(303, destination);
+    const receipt = crypto.randomUUID();
+    event.cookies.set('__Host-document-restore-' + receipt, [scope, revision, saved.revision].join('.'), {
+      path: '/', httpOnly: true, secure: true, sameSite: 'lax', maxAge: 15 * 60
+    });
+    redirect(303, destination + '&restored=' + receipt);
   }
 };

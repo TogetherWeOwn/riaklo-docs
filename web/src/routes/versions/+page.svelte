@@ -8,9 +8,10 @@
   const restore = $derived(`/versions?/restore&document=${data.head.id}`);
 
   let restoring = $state(false);
-  const restoreVersion: SubmitFunction = ({ cancel, formElement }) => {
+  const restoreVersion: SubmitFunction = ({ cancel, formElement, formData }) => {
     if (restoring) return cancel();
     restoring = true;
+    formData.set('confirmation', 'enhanced');
     const head = data.head;
     const destination = back;
     const pending = pendingSaveForDocument(data.draftScope, head.id);

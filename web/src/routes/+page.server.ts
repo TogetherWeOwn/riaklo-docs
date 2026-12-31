@@ -45,6 +45,12 @@ export const load: PageServerLoad = async (event) => {
       return null;
     })
     : null;
+  const scope = member ? await draftScope(event) : undefined;
+  const receipt = event.url.searchParams.get('restored');
+  const cookie = isUuid(receipt) && '__Host-document-restore-' + receipt;
+  const [receiptScope, base, restored] = (cookie ? event.cookies.get(cookie) ?? '' : '').split('.');
+  const nativeRestore = cookie && scope && scope === receiptScope && restored === document?.revision ? base : undefined;
+  if (cookie && nativeRestore) event.cookies.delete(cookie, { path: '/' });
   return {
     requestId,
     readOnlyMessage: frozen ? readOnlyMessage : undefined,
@@ -55,7 +61,8 @@ export const load: PageServerLoad = async (event) => {
     canDelete: canEdit && event.locals.env.DATA_LIFECYCLE_ENABLED === 'true',
     deletion: member ? event.url.searchParams.get('deletion') : null,
     canEdit,
-    draftScope: member ? await draftScope(event) : undefined,
+    draftScope: scope,
+    nativeRestore,
     account: member ? await accountKey(member.subject) : undefined,
     canExport: member?.canExport ?? false,
     document

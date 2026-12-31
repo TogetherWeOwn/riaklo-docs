@@ -249,6 +249,34 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       assert.equal(await site.editor.inputValue(), 'First version');
     });
 
+    await scenario('native restore after Back from an unsaved editor', async site => {
+      await site.createDocument();
+      await site.editor.fill(older);
+      await site.button('Save changes').click();
+      await site.saved();
+      await site.open();
+      // Put history behind the editor in the tab's browser history.
+      await site.page.getByRole('link', { name: 'Version history' }).click();
+      await site.page.waitForURL(url => url.pathname === '/versions');
+      await site.page.getByRole('banner').getByRole('link').click();
+      await site.page.waitForURL(origin + '/');
+      await site.editor.waitFor();
+      await site.ready();
+      await site.editor.fill(newer);
+      await site.page.goBack();
+      await site.page.locator('select[name="restore"]').waitFor();
+      const version = await site.page.locator('select[name="restore"] option').nth(1).getAttribute('value');
+      await site.page.locator('select[name="restore"]').selectOption(version);
+      assert.equal(await site.page.evaluate(() => JSON.parse(sessionStorage.getItem('editor-pending-save')).body), newer);
+      await Promise.all([
+        site.page.waitForEvent('load'),
+        site.page.locator('form[action^="/versions?/restore"]').evaluate(form => form.submit())
+      ]);
+      await site.editor.waitFor();
+      await site.ready();
+      assert.equal(await site.editor.inputValue(), 'First version');
+    });
+
     for (const leave of [false, true]) {
       await scenario(`a restore submitted twice with ${leave ? 'navigation away' : 'the history page open'}`, async site => {
         await site.createDocument();
