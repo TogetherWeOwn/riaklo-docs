@@ -418,12 +418,16 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       await site.hiddenFromNextMember();
     });
 
-    async function retryWithFullStorage(site, first = 'dropSave') {
+    async function interruptSave(site, first) {
       await site.createDocument();
       await site.editor.fill(older);
       await site[first]();
       await site.button('Save changes').click();
       await site.says('The save could not be confirmed.');
+    }
+
+    async function retryWithFullStorage(site, first = 'dropSave') {
+      await interruptSave(site, first);
       // The last failed draft fits, but neither the next edit nor its retry can replace it.
       await site.page.evaluate(() => {
         const set = Storage.prototype.setItem;
@@ -465,7 +469,7 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
     const storedDraft = site => site.page.evaluate(() => JSON.parse(sessionStorage.getItem('editor-pending-save')));
     const finalText = 'C'.repeat(100);
 
-    // Exhaust Chromium's real quota, leaving less than 64 characters free.
+    // Exhaust the browser's real quota, leaving less than 64 characters free.
     async function fillStorage(site) {
       await site.page.evaluate(() => {
         for (let size = 1024 * 1024; size >= 32; size /= 8) {
@@ -701,17 +705,53 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
     }
 
     // A reached the server, but the tab still has its unconfirmed draft.
-    async function failEditWithFullStorage(site, timing) {
-      await site.createDocument();
-      await site.editor.fill(older);
-      await site.dropReply();
-      await site.button('Save changes').click();
-      await site.says('The save could not be confirmed.');
-      await fillStorage(site);
-      await site.editor.fill('B'.repeat(100));
+    async function holdAfterLostReply(site, blocked = false) {
+      const retry = blocked ? newer : 'B'.repeat(100);
+      if (blocked) await retryWithFullStorage(site, 'dropReply');
+      else {
+        await interruptSave(site, 'dropReply');
+        await fillStorage(site);
+        await site.editor.fill(retry);
+      }
       await holdRetryThroughHelp(site);
       await site.saved();
       assert.equal(await site.editor.inputValue(), older);
+      assert.equal((await storedDraft(site)).body, older);
+      return retry;
+    }
+
+    for (const mode of ['writes blocked', 'quota exhausted', 'C fits']) {
+      await scenario(`a confirmed B after a failed C (${mode})`, async site => {
+        const retry = await holdAfterLostReply(site, mode === 'writes blocked');
+        const text = mode === 'quota exhausted' ? finalText : 'C';
+        await site.editor.fill(text);
+        await site.dropSave();
+        await site.button('Save changes').click();
+        await site.says('The save could not be confirmed.');
+        const fits = mode === 'C fits';
+        assert.equal((await storedDraft(site)).body, fits ? text : older);
+        await releaseHeldSuccess(site);
+        await site.says('The save could not be confirmed.');
+        assert.equal(await site.editor.inputValue(), text);
+        assert.equal(await site.editor.isEditable(), true);
+
+        for (const visit of [site.throughHelpAndBack, () => site.page.reload().then(site.ready)]) {
+          await visit();
+          if (fits) {
+            assert.equal(await site.editor.inputValue(), text);
+            await site.says('A newer revision exists.');
+          } else {
+            assert.equal(await site.editor.inputValue(), retry);
+            await site.saved();
+            assert.equal(await storedDraft(site), null);
+            assert.equal((await site.page.getByRole('alert').textContent()).trim(), '');
+          }
+        }
+      });
+    }
+
+    async function failEditWithFullStorage(site, timing) {
+      await holdAfterLostReply(site);
       const failB = async () => {
         await site.dropSave();
         const failed = site.page.waitForEvent('requestfailed', request => isSave(new URL(request.url())));

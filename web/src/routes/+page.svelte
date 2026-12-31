@@ -1,7 +1,7 @@
 <script module lang="ts">
   // Only the browser submits. This identity spans editor visits in the same tab, so even two
   // retries that couldn't replace the same stored copy have distinct owners.
-  let latestSubmission: { pending?: string; id: string } | undefined;
+  let latestSubmission: { pending?: string; id: string; settled?: boolean } | undefined;
   let lateSave = $state.raw<{ id: string; revision: string; scope?: string; creating: boolean }>();
 </script>
 
@@ -40,6 +40,7 @@
   const target = $derived(current.target || savedDocument?.id || '');
   const firstSave = $derived(!target && !revision);
   const saveError = $derived(saveRequestError ?? (form?.message ? form : undefined));
+  const copy = 'Copy your draft to keep your changes.';
 
   function remember(body = draftBody) {
     return rememberPendingSave(form?.scope ?? data.draftScope, { revision, target, sent, unavailable, body });
@@ -94,10 +95,12 @@
     if (document && (document.body === pending.body || (owned && document.revision === submission.id))) {
       // The save is confirmed, as if its reply had arrived. Text typed from here on is an ordinary edit.
       confirmed = { data, document };
-      // An in-flight retry still needs this exact copy. A new edit starts with no sent IDs,
-      // so keep the copy for its confirmation too if storage remains full.
-      if (owned) fallback = submission.pending;
-      else forgetPendingSave();
+      // The read settled the stored copy. Either the in-flight retry or a new edit
+      // can retire that exact copy on success, even if the other save fails.
+      if (owned) {
+        submission.settled = true;
+        fallback = submission.pending;
+      } else forgetPendingSave();
       return;
     }
     draft = { data, body: pending.body };
@@ -107,14 +110,13 @@
     if (memberCanEdit && !sent.length && !pending.unavailable) return forgetPendingSave();
     const gone = pending.unavailable || (pending.target && pending.target !== document?.id);
     const retry = [pending.revision, ...sent].includes(document?.revision ?? '');
-    const copy = 'Copy your draft to keep your changes.';
     if (gone) attempt = { ...pending, unavailable: true };
     saveRequestError = {
       retrySave: retry,
       recovered: true,
       message: !memberCanEdit || gone
         ? (memberCanEdit ? 'This document is no longer available. ' : 'You cannot save right now. ') + copy
-        : retry ? 'Your previous save was interrupted. Retry to save. Reopening discards your draft.'
+        : retry ? 'Your previous save was interrupted. Reopening discards your draft.'
         : 'A newer revision exists. Copy your draft, then reopen and retry.'
     };
   });
@@ -138,7 +140,7 @@
       sent: [...new Set([...formData.getAll('sent'), formData.get('save')].map(String))]
     };
     const pending = remember(body) ?? fallback;
-    const submission = { pending, id: saveId };
+    const submission: typeof latestSubmission = { pending, id: saveId };
     latestSubmission = submission;
     saveId = crypto.randomUUID();
     saveRequestError = undefined;
@@ -148,7 +150,7 @@
       const head = result.type === 'success' && result.data?.savedHead as Omit<Document, 'body'>;
       const latest = submission === latestSubmission;
       if (latest) latestSubmission = undefined;
-      const retired = head && pending && latest && forgetPendingSave(pending);
+      const retired = head && pending && (latest || submission.settled) && forgetPendingSave(pending);
       // A later page owns its own editor, including any save in progress.
       if (!editor || data !== submittedData) {
         if (retired) lateSave = { ...head, scope: submittedData.draftScope, creating };
@@ -161,8 +163,8 @@
           saveRequestError = {
             requestId,
             retrySave: retry,
-            message: retry ? 'The save could not be confirmed. Retry or reopen.'
-              : result.error?.message ?? 'The save request was rejected.'
+            message: retry ? 'The save could not be confirmed. ' + copy
+              : result.error?.message ?? 'Save request rejected.'
           };
           return;
         }
