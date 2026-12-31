@@ -71,7 +71,7 @@ export default {
     const rewriter = new HTMLRewriter().on('[data-request-id]', {
       element(element) { element.setInnerContent(id); }
     });
-    if (html && response.ok && url.pathname === '/versions') {
+    if (html && response.ok && (url.pathname === '/' || url.pathname === '/versions')) {
       rewriter.on('head', {
         element(element) {
           element.append('<script nonce="' + nonce + '">' + captureRestoreDraft + '</script>', { html: true });
