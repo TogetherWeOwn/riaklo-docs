@@ -71,7 +71,10 @@ export default {
     const rewriter = new HTMLRewriter().on('[data-request-id]', {
       element(element) { element.setInnerContent(id); }
     });
-    if (html && response.ok && ['/support', '/support/export', '/support/report'].includes(url.pathname)) {
+    const help = response.ok && ['/support', '/support/export', '/support/report'].includes(url.pathname);
+    // An unavailable editor cannot recover a draft, but the tab can still expire it.
+    const outage = url.pathname === '/' && (!previewEnabled(env, url) || response.status >= 500);
+    if (html && (help || outage)) {
       rewriter.on('head', {
         element(element) {
           element.append('<script nonce="' + nonce + '">' + helpDraftExpiry + '</script>', { html: true });

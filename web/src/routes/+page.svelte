@@ -6,7 +6,7 @@
 
 <script lang="ts">
   import { enhance, type SubmitFunction } from '$app/forms';
-  import { afterNavigate, beforeNavigate } from '$app/navigation';
+  import { afterNavigate, beforeNavigate, onNavigate } from '$app/navigation';
   import { draftDeadline, forgetPendingSave, readPendingSave, rememberPendingSave, type SaveAttempt } from '#lib/pending-save.ts';
   import type { Document } from '#lib/server/document.ts';
   import type { PageProps } from './$types';
@@ -42,9 +42,9 @@
 
   // The text outlives its stored copy. Only a change to the text starts another lifetime.
   let deadline: ReturnType<typeof draftDeadline> | undefined;
-  function remember(body = draftBody) {
+  function remember(body = draftBody, expected?: string) {
     deadline ??= draftDeadline();
-    return rememberPendingSave(form?.scope ?? data.draftScope, { revision, target, sent, unavailable, body }, deadline);
+    return rememberPendingSave(form?.scope ?? data.draftScope, { revision, target, sent, unavailable, body }, deadline, expected);
   }
 
   function edit(body: string) {
@@ -54,12 +54,17 @@
     if (sent.length) remember(body);
   }
 
-  // Retry failed storage writes even on reload. Ordinary unsent edits only travel in-app.
-  beforeNavigate(({ willUnload }) => {
-    if (canEdit && (deadline?.fallback || (!willUnload && edited && !sent.length))) {
+  // Retry failed storage writes even on reload.
+  beforeNavigate(() => {
+    if (canEdit && deadline?.fallback) {
       const entry = remember();
       if (inFlight && entry) inFlight.entry = entry;
     }
+  });
+
+  // Capture unsent text only when the next route is ready. Loading Help can take several keystrokes.
+  onNavigate(() => {
+    if (canEdit && edited && !sent.length) remember();
   });
 
   afterNavigate(() => {
@@ -70,13 +75,16 @@
     inFlight = undefined;
     // While the site is off, the page does not know whose draft it is. The draft waits.
     if (!data.enabled) return;
-    // This page answers a refused save and shows the text it was sent, so a stored draft is older.
+    const pending = readPendingSave(form ? form.scope : data.draftScope);
+    // A native refusal starts a new page. A retry carries earlier save IDs even if
+    // the old page expired the entry while waiting for the response.
     if (form?.message) {
-      if (form.scope) remember();
-      else forgetPendingSave();
+      if (!form.scope) return;
+      if (pending?.body === draftBody && pending.sent.some(id => sent.includes(id))) deadline = pending.deadline;
+      else if (sent.length > 1) deadline = draftDeadline({ expires: 0 });
+      remember();
       return;
     }
-    const pending = readPendingSave(data.draftScope);
     if (!pending) return;
     if (savedDocument?.body === pending.body) {
       // The save is confirmed, as if its reply had arrived. Text typed from here on is an ordinary edit.
@@ -159,7 +167,7 @@
         // The answer now says what the save was aimed at and why it was refused.
         if (result.type === 'failure') {
           attempt = undefined;
-          remember();
+          remember(draftBody, pending.entry);
         }
         if (head && focused instanceof HTMLElement && focused.isConnected
           && document.activeElement === document.body) focused.focus({ preventScroll: true });

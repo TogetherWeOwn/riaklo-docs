@@ -243,6 +243,134 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       await site.editor.waitFor({ state: 'detached' });
     }
 
+    for (const late of [false, true]) {
+      await scenario(`a native retry refused ${late ? 'after' : 'before'} the original deadline`, async site => {
+        const expires = await interruptSave(site);
+        const { page } = site;
+        await page.clock.fastForward(10 * 60 * 1000);
+        await site.dropSave();
+        await site.button('Retry save').click();
+        await site.says('The save could not be confirmed.');
+        const retry = await storedDraft(site);
+        assert.equal(retry.expires, expires);
+        access.documentsOff = true;
+        if (late) {
+          // Wait for the old page's timer before letting the native POST finish.
+          const now = await page.evaluate(() => Date.now());
+          await page.clock.fastForward(expires - now - 2000);
+          assert.ok(await storedDraft(site));
+          const expired = page.waitForFunction(() => sessionStorage.getItem('editor-pending-save') === null);
+          await page.route(isSave, async route => {
+            await expired;
+            await route.continue();
+          }, { times: 1 });
+        }
+        const [response] = await Promise.all([
+          page.waitForResponse(r => r.request().isNavigationRequest() && isSave(new URL(r.url()))),
+          site.submitNative()
+        ]);
+        assert.equal(response.status(), 503);
+        await site.says('Save could not be confirmed.');
+        assert.equal(await site.editor.inputValue(), older);
+        if (!late) {
+          await page.clock.fastForward(4 * 60 * 1000);
+          const entry = await storedDraft(site);
+          assert.equal(entry.body, older);
+          assert.equal(entry.expires, expires);
+          assert.ok(entry.end <= retry.end);
+          await page.clock.fastForward(60_000);
+        }
+        assert.equal(await storedDraft(site), null);
+        await site.editor.press('End');
+        await page.keyboard.type(' again');
+        assert.equal((await storedDraft(site)).body, older + ' again');
+      });
+    }
+
+    await scenario('a late refusal cannot put back a removed save', async site => {
+      await interruptSave(site);
+      access.documentsOff = true;
+      const { page } = site;
+      await page.route(isSave, async route => {
+        await page.evaluate(() => sessionStorage.removeItem('editor-pending-save'));
+        await route.continue();
+      }, { times: 1 });
+      await site.button('Retry save').click();
+      await site.says('Save could not be confirmed.');
+      await site.ready();
+      assert.equal(await site.editor.inputValue(), older);
+      assert.equal(await storedDraft(site), null);
+    });
+
+    await scenario('typing while Help loads returns the exact edit on Back', async site => {
+      const { page, editor } = site;
+      await site.createDocument();
+      await editor.press('End');
+      await page.keyboard.type(' before');
+      const release = Promise.withResolvers();
+      const modules = '**/_app/immutable/nodes/*.js';
+      await page.route(modules, async route => {
+        await release.promise;
+        await route.continue();
+      });
+      try {
+        await Promise.all([
+          page.waitForRequest(modules),
+          page.getByRole('link', { name: 'Help and FAQs' }).click()
+        ]);
+        await editor.press('End');
+        await page.keyboard.type(' after');
+        assert.equal(await editor.inputValue(), 'First version before after');
+      } finally {
+        release.resolve();
+      }
+      await editor.waitFor({ state: 'detached' });
+      await page.goBack();
+      await site.unsaved();
+      await site.ready();
+      assert.equal(await editor.inputValue(), 'First version before after');
+    });
+
+    await scenario('Forward wins while reloaded Help is waiting for the editor', async site => {
+      const { page } = site;
+      await visitHelp(site);
+      await page.reload();
+      await site.ready();
+      const release = Promise.withResolvers();
+      await page.route(origin + '/', async route => {
+        await release.promise;
+        await route.continue();
+      }, { times: 1 });
+      const cancelled = page.waitForEvent('requestfailed', r => r.isNavigationRequest() && r.url() === origin + '/');
+      try {
+        await Promise.all([page.waitForRequest(origin + '/'), page.evaluate(() => history.back())]);
+        // Chromium can report the cancelled reload to the Forward waiter.
+        await page.goForward({ waitUntil: 'commit' }).catch(error => assert.match(error.message, /ERR_ABORTED/));
+        await page.waitForURL(origin + '/support', { waitUntil: 'commit' });
+      } finally {
+        release.resolve();
+      }
+      await cancelled;
+      await site.ready();
+      assert.equal(page.url(), origin + '/support');
+      await page.getByRole('heading', { name: 'Help and FAQs' }).waitFor();
+    });
+
+    for (const limit of ['documentsOff', 'siteOff']) {
+      await scenario(`an outage still expires a pending save (${limit})`, async site => {
+        await interruptSave(site);
+        await site.page.clock.fastForward(10 * 60 * 1000);
+        access[limit] = true;
+        const response = await site.page.reload();
+        await site.ready();
+        assert.equal(response.status(), limit === 'documentsOff' ? 503 : 200);
+        assert.equal(await site.editor.count(), 0);
+        assert.equal((await storedDraft(site)).body, older);
+        await site.page.clock.fastForward(5 * 60 * 1000);
+        assert.equal(await storedDraft(site), null);
+      });
+    }
+
     const longer = 'Latest edit '.repeat(700);
     async function editAtQuota(site, loss) {
       await interruptSave(site, loss);

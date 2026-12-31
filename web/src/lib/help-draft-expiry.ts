@@ -1,7 +1,7 @@
 export const helpDraftExpiry = `(() => {
   // Reloaded Help has no client router to render an earlier in-app history entry.
   const path = location.pathname;
-  window.addEventListener('popstate', () => {
+  if (path !== '/') window.addEventListener('popstate', () => {
     if (location.pathname !== path) location.reload();
   });
 

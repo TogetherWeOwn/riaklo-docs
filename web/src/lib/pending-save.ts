@@ -84,9 +84,11 @@ export function forgetPendingSave(expected?: string) {
   }
 }
 
-export function rememberPendingSave(scope: string | undefined, draft: PendingSave, deadline: Deadline) {
+export function rememberPendingSave(scope: string | undefined, draft: PendingSave, deadline: Deadline, expected?: string) {
   if (!scope || deadline.remaining() <= 0) return;
   try {
+    // A refusal may update only the copy left by its own request.
+    if (expected && stored() !== expected) return;
     // A delayed write may replace its own fallback, never a different edit.
     if (deadline.fallback) {
       const current = stored();
