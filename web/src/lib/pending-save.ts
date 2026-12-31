@@ -23,23 +23,6 @@ function stored() {
   return sessionStorage.getItem(key) ?? 'null';
 }
 
-function scheduleExpiry(value: string, expires: number) {
-  clearTimeout(expiryTimer);
-  const remaining = expires - Date.now();
-  if (remaining <= 0) forgetPendingSave(value);
-  else expiryTimer = setTimeout(() => scheduleExpiry(value, expires), remaining);
-}
-
-export function expirePendingSave() {
-  try {
-    const value = stored();
-    const expires = JSON.parse(value)?.expires;
-    if (typeof expires === 'number' && Number.isFinite(expires)) scheduleExpiry(value, expires);
-  } catch {
-    // An unreadable store does not block navigation.
-  }
-}
-
 export function forgetPendingSave(expected?: string) {
   try {
     if (!expected || stored() === expected) {
@@ -54,11 +37,11 @@ export function forgetPendingSave(expected?: string) {
 export function rememberPendingSave(scope: string | undefined, draft: PendingSave) {
   if (!scope) return;
   try {
-    const expires = Date.now() + lifetime;
-    const value = JSON.stringify({ ...draft, scope, expires });
+    const value = JSON.stringify({ ...draft, scope, expires: Date.now() + lifetime });
     try {
       sessionStorage.setItem(key, value);
-      scheduleExpiry(value, expires);
+      clearTimeout(expiryTimer);
+      expiryTimer = setTimeout(() => forgetPendingSave(value), lifetime);
       return value;
     } catch {
       // When the retry doesn't fit, it still supersedes the last stored attempt in this sign-in

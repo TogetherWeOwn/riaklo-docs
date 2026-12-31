@@ -1,11 +1,8 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
-  import { expirePendingSave } from '#lib/pending-save.ts';
   import Shell from 'suite-web-shell/Shell.svelte';
   import type { LayoutProps } from './$types';
 
   let { data, children }: LayoutProps = $props();
-  onMount(expirePendingSave);
 </script>
 
 <Shell appName={data.appName}>
