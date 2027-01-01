@@ -55,16 +55,18 @@
   }
 
   // Retry failed storage writes even on reload.
-  beforeNavigate(() => {
+  function retryWrite() {
     if (canEdit && deadline?.fallback) {
       const entry = remember();
       if (inFlight && entry) inFlight.entry = entry;
     }
-  });
+  }
+  beforeNavigate(retryWrite);
 
   // Capture unsent text only when the next route is ready. Loading Help can take several keystrokes.
   onNavigate(() => {
-    if (canEdit && edited && !sent.length) remember();
+    if (sent.length) retryWrite();
+    else if (canEdit && edited) remember();
   });
 
   afterNavigate(() => {
@@ -80,7 +82,7 @@
     // the old page expired the entry while waiting for the response.
     if (form?.message) {
       if (!form.scope) return;
-      if (pending?.body === draftBody && pending.sent.some(id => sent.includes(id))) deadline = pending.deadline;
+      if (pending?.sent.some(id => sent.includes(id))) deadline = pending.deadline;
       else if (sent.length > 1) deadline = draftDeadline({ expires: 0 });
       remember();
       return;

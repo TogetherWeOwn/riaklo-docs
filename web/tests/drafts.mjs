@@ -395,6 +395,31 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       sessionStorage.removeItem('filler0');
       sessionStorage.removeItem('filler1');
     });
+    for (const native of [true, false]) {
+      await scenario(`quota frees during ${native ? 'a refused native retry' : 'Help navigation'}`, async site => {
+        const original = await editAtQuota(site);
+        if (native) {
+          await site.page.addInitScript(() => {
+            sessionStorage.removeItem('filler0');
+            sessionStorage.removeItem('filler1');
+          });
+          access.documentsOff = true;
+          await site.submitNative();
+          await site.says('Save could not be confirmed.');
+          access.documentsOff = false;
+          await site.open();
+        } else {
+          await site.page.route('**/_app/immutable/nodes/*.js', async route => {
+            await freeSpace(site);
+            await route.continue();
+          }, { times: 1 });
+          await site.throughHelpAndBack();
+        }
+        assert.ok(await site.editor.inputValue() === longer, 'The latest edit returns');
+        if (native) assert.equal((await storedDraft(site)).expires, original.expires);
+      });
+    }
+
     const reopen = site => site.page.getByRole('link', { name: 'Reopen saved document' }).click();
     for (const loss of ['dropSave', 'dropReply']) {
       for (const [link, navigate] of [['Help', site => site.throughHelpAndBack()], ['Reopen', reopen]]) {
