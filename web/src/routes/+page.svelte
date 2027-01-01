@@ -148,8 +148,10 @@
       } else forgetPendingSave(raw);
       return;
     }
-    draft = { data, body: pending.body };
     attempt = pending;
+    // Typing in the server-rendered editor came after the interrupted save.
+    if (draft?.data !== data || !canEdit) setDraft(pending.body);
+    else if (sent.length) remember(draft.body, true);
     // Nothing was sent, so this is only typed text and the page holds it again. While the member cannot edit, the stored
     // draft stays, because that may change soon.
     if (memberCanEdit && !sent.length && !pending.unavailable) return forgetPendingSave(raw);

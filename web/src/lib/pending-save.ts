@@ -24,7 +24,9 @@ function stored() {
 
 export function forgetPendingSave(expected?: string) {
   try {
-    if (!expected || stored() === expected) {
+    // A return read may have expired this copy before its confirmation arrived.
+    const current = expected && stored();
+    if (!expected || current === expected || current === 'null') {
       sessionStorage.removeItem(key);
       return true;
     }

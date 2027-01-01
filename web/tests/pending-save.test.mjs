@@ -117,6 +117,12 @@ test('a full tab restores the previous attempt until the matching retry is confi
   assert.equal(readPendingSave('member'), undefined);
 });
 
+test('a late confirmation can reconcile an expired slot', () => {
+  const pending = rememberPendingSave('member', draft);
+  forgetPendingSave();
+  assert.equal(forgetPendingSave(pending), true);
+});
+
 test('a late confirmation cannot discard replacement text with the same save IDs', () => {
   const pending = rememberPendingSave('member', draft);
   rememberPendingSave('member', { ...draft, body: 'Replacement' });

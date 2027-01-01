@@ -10,6 +10,7 @@ const isSave = url => url.search.startsWith('?/save');
 // The switches that these cases need exist only on the local site.
 test('the newest draft survives a refused save and a lost reply', { skip: !!process.env.A11Y_URL }, async t => {
   await withEditorSite(async ({ browser, origin, signInAs, access, ignoreHTTPSErrors }) => {
+    const storedDraft = site => site.page.evaluate(() => JSON.parse(sessionStorage.getItem('editor-pending-save')));
     let members = 0;
     const scenario = (name, exercise, options) => t.test(name, async () => {
       const context = await browser.newContext({ ignoreHTTPSErrors, ...options });
@@ -148,27 +149,36 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       }
     });
 
-    await scenario('typing before the editor scripts arrive survives hydration', async site => {
-      await site.createDocument();
-      const release = Promise.withResolvers();
-      await site.page.route('**/_app/**/*.js', async route => {
-        await release.promise;
-        await route.continue();
+    for (const failed of [false, true]) {
+      await scenario(`typing before the editor scripts arrive survives hydration (interrupted save: ${failed})`, async site => {
+        await site.createDocument();
+        if (failed) {
+          await site.dropSave();
+          await site.editor.fill(older);
+          await site.button('Save changes').click();
+          await site.says('The save could not be confirmed.');
+        }
+        const release = Promise.withResolvers();
+        await site.page.route('**/_app/**/*.js', async route => {
+          await release.promise;
+          await route.continue();
+        });
+        try {
+          await site.page.reload({ waitUntil: 'commit' });
+          await site.editor.fill(newer);
+        } finally {
+          release.resolve();
+        }
+        await site.ready();
+        assert.equal(await site.editor.inputValue(), newer);
+        if (failed) assert.equal((await storedDraft(site)).body, newer);
+        else await site.unsaved();
+        await site.button(failed ? 'Retry save' : 'Save changes').click();
+        await site.saved();
+        await site.open();
+        assert.equal(await site.editor.inputValue(), newer);
       });
-      try {
-        await site.page.reload({ waitUntil: 'commit' });
-        await site.editor.fill(newer);
-      } finally {
-        release.resolve();
-      }
-      await site.ready();
-      assert.equal(await site.editor.inputValue(), newer);
-      await site.unsaved();
-      await site.button('Save changes').click();
-      await site.saved();
-      await site.open();
-      assert.equal(await site.editor.inputValue(), newer);
-    });
+    }
 
     for (const revision of ['its revision', 'a blank revision']) {
       await scenario(`a native save refused after a deletion, with ${revision}`, async site => {
@@ -497,7 +507,6 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       await site.ready();
     }
 
-    const storedDraft = site => site.page.evaluate(() => JSON.parse(sessionStorage.getItem('editor-pending-save')));
     const finalText = 'C'.repeat(100);
 
     for (const body of [older, 'Document B']) {
@@ -640,17 +649,21 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
         assert.deepEqual(reads, []);
       }));
 
-    await scenario('an unchanged writable visit does not extend the original deadline', site =>
-      holdAcrossVisits(site, true, async (original, acknowledge) => {
-        access.readOnly = true;
-        await site.throughHelpAndBack();
-        assert.equal(await site.editor.inputValue(), older);
-        await site.page.clock.setFixedTime(original.expires);
-        await site.throughHelpAndBack();
-        assert.equal(await storedDraft(site), null);
-        assert.equal(await site.editor.inputValue(), '');
-        await acknowledge();
-      }));
+    for (const creating of [true, false]) {
+      await scenario(`an unchanged writable visit respects expiry before a late ${creating ? 'create' : 'update'}`, site =>
+        holdAcrossVisits(site, creating, async (original, acknowledge) => {
+          access.readOnly = true;
+          await site.throughHelpAndBack();
+          assert.equal(await site.editor.inputValue(), older);
+          await site.page.clock.setFixedTime(original.expires);
+          await site.throughHelpAndBack();
+          assert.equal(await storedDraft(site), null);
+          assert.equal(await site.editor.inputValue(), creating ? '' : 'First version');
+          await acknowledge();
+          await site.saved();
+          assert.equal(await site.editor.inputValue(), older);
+        }));
+    }
 
     for (const edit of [false, true]) {
       await scenario(`a return read confirms the held save before an external edit (local edit: ${edit})`, async site => {
