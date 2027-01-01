@@ -30,7 +30,9 @@ export const GET: RequestHandler = async (event) => {
   if (!preview(event) || event.params.step !== 'callback') failRequest(event, 404, 'Page unavailable.');
   await checkSignInRate(event, 'callback');
   const admitted = await finishSignIn(event).catch(problem => {
-    redirect(303, isHttpError(problem) && problem.status >= 500 ? '/?signin=start' : '/?signin=failed');
+    if (!isHttpError(problem) || problem.status < 500) redirect(303, '/?signin=failed');
+    event.locals.dataFailureStatus = problem.status;
+    redirect(303, '/?signin=start');
   });
   // Keep the authorization response out of rendered HTML and analytics.
   redirect(303, admitted ? '/' : '/?signin=paused');
