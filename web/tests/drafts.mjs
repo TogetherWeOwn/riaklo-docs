@@ -574,8 +574,10 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       });
     }
 
-    for (const expired of [false, true]) {
-      await scenario(`a late save with full storage and another document's draft (expired: ${expired})`, async site => {
+    for (const [expired, replacement] of [
+      [false], [true], [false, 'before reply'], [true, 'before reply'], [false, 'during return read']
+    ]) {
+      await scenario(`a late save with full storage and another document's draft (expired: ${expired}, replacement: ${replacement ?? 'none'})`, async site => {
         const { page, editor } = site;
         await site.createDocument();
         await site.dropSave();
@@ -602,12 +604,34 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
           await site.button('Save changes').click();
           await held.promise;
           assert.deepEqual(await storedDraft(site), original);
-          access.readOnly = true;
           if (expired) await page.clock.setFixedTime(original.expires);
-          await site.throughHelpAndBack();
-          assert.equal(await editor.inputValue(), 'Document B');
+          if (replacement) {
+            await site.throughHelpAndBack();
+            await editor.fill('C');
+            await site.unsaved();
+          }
+          access.readOnly = true;
+          const racing = replacement === 'during return read';
+          if (racing) await holdNextRead(page);
+          const opened = site.throughHelpAndBack();
+          if (racing) await page.waitForFunction(() => !!window.releaseRead);
+          else {
+            await opened;
+            assert.equal(await editor.inputValue(), replacement ? 'C' : 'Document B');
+          }
+          const reads = trackReads(page);
           release.resolve();
           assert.equal((await (await reply).json()).type, 'success');
+          if (racing) await page.evaluate(() => window.releaseRead());
+          await opened;
+          if (replacement) {
+            await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+            assert.equal((await storedDraft(site)).body, 'C');
+            assert.deepEqual(reads, []);
+            assert.equal(await editor.inputValue(), 'C');
+            await site.says('You cannot save right now.');
+            return;
+          }
           await page.locator(`select[name="revision"] option[value="${revision}"]`).waitFor({ state: 'attached', timeout: 5000 });
           assert.deepEqual(await storedDraft(site), expired ? null : original);
           assert.ok(await editor.inputValue() === finalText.repeat(10));

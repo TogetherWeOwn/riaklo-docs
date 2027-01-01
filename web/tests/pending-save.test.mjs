@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
-import { forgetPendingSave, readPendingSave, rememberPendingSave } from '#lib/pending-save.ts';
+import { canRefresh, forgetPendingSave, readPendingSave, rememberPendingSave } from '#lib/pending-save.ts';
 
 const draft = { body: 'First edit', revision: 'base', target: 'document', sent: ['first'] };
 const retry = { ...draft, body: 'Later edit', sent: ['first', 'retry'] };
@@ -117,6 +117,14 @@ test('a full tab restores the previous attempt until the matching retry is confi
   assert.equal(readPendingSave('member'), undefined);
 });
 
+test('a save without a stored copy can refresh only without a competing draft', () => {
+  assert.equal(canRefresh('document'), true);
+  const original = rememberPendingSave('member', draft);
+  assert.equal(canRefresh('other'), true);
+  assert.equal(canRefresh('document'), false);
+  assert.equal(sessionStorage.getItem('editor-pending-save'), original);
+});
+
 test('a late confirmation can reconcile an expired slot', () => {
   const pending = rememberPendingSave('member', draft);
   forgetPendingSave();
@@ -183,6 +191,7 @@ test('disabled storage neither blocks saving nor reports a confirmed removal', (
     get() { throw new DOMException('Disabled', 'SecurityError'); }
   });
   assert.equal(rememberPendingSave('member', retry), undefined);
+  assert.equal(canRefresh('document'), false);
   assert.equal(readPendingSave('member'), undefined);
   assert.equal(forgetPendingSave(pending), undefined);
 });

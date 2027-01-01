@@ -8,7 +8,7 @@
 <script lang="ts">
   import { enhance, type SubmitFunction } from '$app/forms';
   import { afterNavigate, beforeNavigate, preloadData } from '$app/navigation';
-  import { forgetPendingSave, readPendingSave, rememberPendingSave, type SaveAttempt } from '#lib/pending-save.ts';
+  import { canRefresh, forgetPendingSave, readPendingSave, rememberPendingSave, type SaveAttempt } from '#lib/pending-save.ts';
   import type { Document } from '#lib/server/document.ts';
   import type { PageProps } from './$types';
 
@@ -31,7 +31,8 @@
   let editor = $state.raw<HTMLTextAreaElement>();
   let saving = $state(false);
   let confirmedRefresh = $state.raw<{ data: PageProps['data'] }>();
-  let saveId = $state.raw<string>(crypto.randomUUID());
+  const uuid = () => crypto.randomUUID();
+  let saveId = $state.raw<string>(uuid());
   // Include the account key so the browser does not restore one account's typed text into another's page.
   function field(name: string) {
     return data.account ? `${name}-${data.account}` : name;
@@ -77,7 +78,7 @@
   // Preload separately so an outage cannot replace a working editor with the error page.
   async function refreshSaved(visit: PageProps['data'], id: string) {
     // Keep this preload out of the cache for the next ordinary visit.
-    const result = await preloadData('/?document=' + id + '&refresh=' + crypto.randomUUID());
+    const result = await preloadData('/?document=' + id + '&refresh=' + uuid());
     if (!editor || data !== visit) return;
     if (result.type === 'loaded' && result.data.draftScope === visit.draftScope && result.data.document?.id === id) {
       resetAttempt();
@@ -161,7 +162,7 @@
     saveRequestError = {
       retrySave: retry,
       recovered: true,
-      message: !memberCanEdit || gone
+      message: !canEdit
         ? (memberCanEdit ? 'This document is no longer available. ' : 'You cannot save right now. ') + copy
         : retry ? 'Your previous save was interrupted. Reopening discards your draft.'
         : 'A newer revision exists. Copy your draft, then reopen and retry.'
@@ -190,7 +191,7 @@
     const previous = [attempt.revision, ...attempt.sent];
     const submission: typeof latestSubmission = { pending, id: saveId };
     latestSubmission = submission;
-    saveId = crypto.randomUUID();
+    saveId = uuid();
     saveRequestError = undefined;
     saving = true;
     return async ({ result, update }) => {
@@ -199,7 +200,7 @@
       const latest = submission === latestSubmission;
       if (latest) latestSubmission = undefined;
       // A full tab may hold another document's draft. Refresh this save without removing that draft.
-      const reconcile = head && (latest || submission.seen) && (!pending || forgetPendingSave(pending));
+      const reconcile = head && (latest || submission.seen) && (pending ? forgetPendingSave(pending) : canRefresh(head.id));
       // A later page owns its own editor, including any save in progress.
       if (!editor || data !== submittedData) {
         if (reconcile) lateSave = { ...head, scope: submittedData.draftScope, creating, previous };

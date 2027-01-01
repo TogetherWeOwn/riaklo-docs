@@ -22,6 +22,16 @@ function stored() {
   return sessionStorage.getItem(key) ?? 'null';
 }
 
+// A save that never fit cannot replace a draft typed on a later visit.
+// Check storage even if the return read is still loading the editor.
+export function canRefresh(id: string) {
+  try {
+    return JSON.parse(stored())?.target !== id;
+  } catch {
+    return false;
+  }
+}
+
 export function forgetPendingSave(expected?: string) {
   try {
     // A return read may have expired this copy before its confirmation arrived.
