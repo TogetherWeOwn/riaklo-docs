@@ -7,7 +7,7 @@
 <script lang="ts">
   import { enhance, type SubmitFunction } from '$app/forms';
   import { afterNavigate, beforeNavigate, onNavigate } from '$app/navigation';
-  import { draftDeadline, forgetPendingSave, readPendingSave, rememberPendingSave, type SaveAttempt } from '#lib/pending-save.ts';
+  import { nativeSave, captureSubmission, editDeadline, nativeDeadline, draftDeadline, forgetPendingSave, readPendingSave, rememberPendingSave, type SaveAttempt } from '#lib/pending-save.ts';
   import type { Document } from '#lib/server/document.ts';
   import type { PageProps } from './$types';
 
@@ -50,9 +50,13 @@
   function edit(body: string) {
     if (body === draftBody) return;
     draft = { data, body };
-    deadline = draftDeadline();
-    if (sent.length) remember(body);
+    deadline = editDeadline();
+    if (sent.length || nativeSave === saveId) remember(body);
   }
+
+  // The server-rendered editor already accepts input while scripts load.
+  const initial = typeof document !== 'undefined' && document.querySelector<HTMLTextAreaElement>('#text');
+  if (initial && initial.name === field('body') && initial.value !== initial.defaultValue) edit(initial.value);
 
   // Retry failed storage writes even on reload.
   function retryWrite() {
@@ -73,16 +77,23 @@
     // These belong to the page before this one. The new page has its own saved document and revision.
     saveRequestError = undefined;
     attempt = undefined;
-    deadline = undefined;
+    if (draft?.data !== data) deadline = undefined;
     inFlight = undefined;
     // While the site is off, the page does not know whose draft it is. The draft waits.
     if (!data.enabled) return;
     const pending = readPendingSave(form ? form.scope : data.draftScope);
-    // A native refusal starts a new page. A retry carries earlier save IDs even if
-    // the old page expired the entry while waiting for the response.
     if (form?.message) {
       if (!form.scope) return;
-      deadline = pending?.sent.some(id => sent.includes(id)) ? pending.deadline : draftDeadline(form.deadline);
+      const submitted = form.native && nativeDeadline(form.native);
+      if (form.native && !submitted) {
+        deadline = draftDeadline({ expires: 0 });
+        if (pending && pending.target === target) {
+          draft = { data, body: pending.body };
+          deadline = pending.deadline;
+        }
+        return;
+      }
+      deadline = pending?.sent.some(id => sent.includes(id)) ? pending.deadline : submitted || draftDeadline();
       remember();
       return;
     }
@@ -206,15 +217,10 @@
     {#if data.readOnlyMessage}<p>{data.readOnlyMessage}</p>{/if}
     {#if signedIn || form?.message}
       <form method="POST" action={documentAction('save', target)} aria-labelledby="doc" {@attach node => enhance(node, save).destroy}
-        onformdata={({ formData }) => {
-          if (!deadline) return;
-          deadline.remaining();
-          formData.set('expires', String(deadline.expires));
-          formData.set('end', String(deadline.end));
-        }}>
+        onformdata={({ formData }) => deadline && captureSubmission(formData, deadline)}>
         <label for="text">Document Markdown</label>
         <textarea bind:this={editor} id="text" name={field('body')} rows="16" spellcheck="true" readonly={!canEdit || saving}
-          bind:value={() => draftBody, edit}></textarea>
+          value={draftBody} oninput={event => edit(event.currentTarget.value)}></textarea>
         <input type="hidden" name="save" value={saveId} />
         <input type="hidden" name="account" value={data.account} />
         {#each sent as id (id)}<input type="hidden" name="sent" value={id} />{/each}

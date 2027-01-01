@@ -1,12 +1,13 @@
 const key = 'editor-pending-save';
 const lifetime = 15 * 60 * 1000;
 let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+let editing: Deadline | undefined;
 let checkExpiry: (() => void) | undefined;
 
 // A suspended tab may resume before its timeout runs, including on an in-app Help page.
 if (typeof window !== 'undefined') {
   for (const event of ['pageshow', 'visibilitychange', 'focus', 'resume']) {
-    window.addEventListener(event, () => checkExpiry?.(), true);
+    window.addEventListener(event, () => { editing?.remaining(); checkExpiry?.(); }, true);
   }
 }
 
@@ -55,12 +56,56 @@ export function draftDeadline({ expires, end = expires }: { expires: number; end
 
 type Deadline = ReturnType<typeof draftDeadline>;
 
-function scheduleExpiry(value: string, deadline: Deadline, live?: Deadline) {
+export function editDeadline() {
+  return editing = draftDeadline();
+}
+
+// A native refusal may carry text across a full navigation. Only allow the
+// outgoing page to authorize recovery, after its last expiry and input events.
+export let nativeSave: FormDataEntryValue | null;
+export function captureSubmission(data: FormData, deadline: Deadline) {
+  data.set('confirmation', 'native');
+  try {
+    const id = data.get('save');
+    // Chromium can serialize the same form again while leaving the page.
+    if (nativeSave === id) return;
+    const original = stored();
+    nativeSave = id;
+    queueMicrotask(() => {
+      if (data.get('confirmation') !== 'native') {
+        nativeSave = null;
+        return;
+      }
+      window.addEventListener('pagehide', () => {
+        try {
+          if (nativeSave === id && deadline.remaining() > 0 && stored() === original) {
+            sessionStorage.setItem('native-save', JSON.stringify([id, deadline.expires, deadline.end]));
+          }
+        } catch {
+          // A refusal still shows the submitted text if storage is disabled.
+        }
+      }, { once: true });
+    });
+  } catch {
+    // The native submission can proceed without storage.
+  }
+}
+
+export function nativeDeadline(id: string) {
+  try {
+    const [save, expires, end] = JSON.parse(sessionStorage.getItem('native-save') || '[]');
+    sessionStorage.removeItem('native-save');
+    if (save === id) return draftDeadline({ expires, end });
+  } catch {
+    // No authorization to replace the stored draft.
+  }
+}
+
+function scheduleExpiry(value: string, deadline: Deadline) {
   checkExpiry = function check() {
     if (checkExpiry !== check) return;
     clearTimeout(expiryTimer);
-    // A clock jump observed while cleaning up the fallback also counts for the edit that didn't fit.
-    live?.remaining();
+    editing?.remaining();
     const remaining = deadline.remaining();
     // Check periodically for a forward clock jump even if the tab stays active.
     if (remaining > 0) expiryTimer = setTimeout(check, Math.min(remaining, 60_000));
@@ -108,7 +153,7 @@ export function rememberPendingSave(scope: string | undefined, draft: PendingSav
       if (previous === 'null') scheduleExpiry(previous, deadline);
       const pending = JSON.parse(previous);
       if (pending?.scope === scope && draft.sent.includes(pending.sent.at(-1))) {
-        if (Number.isFinite(pending.expires)) scheduleExpiry(previous, draftDeadline(pending), deadline);
+        if (Number.isFinite(pending.expires)) scheduleExpiry(previous, draftDeadline(pending));
         return previous;
       }
     }

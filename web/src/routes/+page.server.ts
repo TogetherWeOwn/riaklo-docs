@@ -143,9 +143,7 @@ export const actions: Actions = {
     const sent = [...new Set([...form.getAll('sent'), id])].filter(Boolean);
     const switched = !!member && await openedByOther(member.subject, account);
     const draft = {
-      // A native refusal can outlive the editor even when no storage write fit.
-      deadline: form.has('expires') ? { expires: Number(form.get('expires')), end: Number(form.get('end')) }
-        : sent.length > 1 ? { expires: 0 } : undefined,
+      native: form.get('confirmation') === 'native' ? id : undefined,
       body, revision, target, sent, requestId: event.locals.requestId, retrySave: false, unavailable: false,
       // The page may keep the text in this tab only for the account that typed it.
       scope: member && account && !switched ? await draftScope(event) : undefined,

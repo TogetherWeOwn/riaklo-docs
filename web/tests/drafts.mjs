@@ -399,6 +399,107 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       sessionStorage.removeItem('filler0');
       sessionStorage.removeItem('filler1');
     });
+    await scenario('typing while editor scripts load survives hydration', async site => {
+      await site.createDocument();
+      const release = Promise.withResolvers();
+      await site.page.route('**/_app/**/*.js', async route => {
+        await release.promise;
+        await route.continue();
+      });
+      try {
+        await site.page.reload({ waitUntil: 'commit' });
+        await site.editor.fill(newer);
+      } finally {
+        release.resolve();
+      }
+      await site.ready();
+      assert.equal(await site.editor.inputValue(), newer);
+      await site.unsaved();
+    });
+
+    for (const change of ['remove', 'replace', 'type', 'type on first save', 'expire', 'expire at quota']) {
+      await scenario(`delayed native refusal after ${change}`, async site => {
+        const { page, editor } = site;
+        const full = change === 'expire at quota';
+        if (full) {
+          await site.createDocument();
+          await fillStorage(site);
+          await editor.fill(longer);
+          await site.dropSave();
+          await site.button('Save changes').click();
+          await site.says('The save could not be confirmed.');
+          await page.addInitScript(() => {
+            sessionStorage.removeItem('filler0');
+            sessionStorage.removeItem('filler1');
+          });
+        } else if (change === 'type on first save') {
+          await site.createDocument();
+          await editor.fill(older);
+        } else await interruptSave(site);
+        access.documentsOff = true;
+        // Chromium serializes the form synchronously. Change the outgoing
+        // document after that snapshot but before it can receive the 503.
+        const loaded = page.waitForEvent('load');
+        await editor.evaluate((field, change) => {
+          field.form.submit();
+          const key = 'editor-pending-save';
+          if (change === 'remove') sessionStorage.removeItem(key);
+          else if (change === 'replace') {
+            const draft = JSON.parse(sessionStorage.getItem(key));
+            sessionStorage.setItem(key, JSON.stringify({ ...draft, body: 'Replacement', sent: [crypto.randomUUID()] }));
+          } else if (change.startsWith('type')) {
+            field.value += ' fresh';
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+          } else {
+            const now = Date.now;
+            Date.now = () => now() + 16 * 60 * 1000;
+            window.dispatchEvent(new Event('focus'));
+            Date.now = now;
+          }
+        }, change);
+        await loaded;
+        await site.ready();
+        await site.says('Save could not be confirmed.');
+        access.documentsOff = false;
+        const expected = change.startsWith('type') ? older + ' fresh' : change === 'replace' ? 'Replacement' : undefined;
+        assert.ok((await storedDraft(site))?.body === expected);
+        if (expected) assert.equal(await editor.inputValue(), expected);
+        await site.throughHelpAndBack();
+        assert.equal(await editor.inputValue(), expected ?? 'First version');
+      });
+    }
+
+    for (const fallback of [false, true]) {
+      await scenario(`clock correction after ${fallback ? 'fallback expiry' : 'unsent typing'}`, async site => {
+        const { page } = site;
+        if (fallback) {
+          await interruptSave(site);
+          await page.clock.fastForward(10 * 60 * 1000);
+          await fillStorage(site);
+          await site.editor.fill(longer);
+          await page.clock.fastForward(6 * 60 * 1000);
+          assert.equal(await storedDraft(site), null);
+        } else {
+          await site.createDocument();
+          await page.clock.install();
+          await site.editor.fill(newer);
+        }
+        const now = await page.evaluate(() => Date.now());
+        await page.clock.setSystemTime(now + 16 * 60 * 1000);
+        await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await page.clock.setSystemTime(now);
+        if (fallback) await freeSpace(site);
+        else {
+          access.documentsOff = true;
+          await site.submitNative();
+          await site.says('Save could not be confirmed.');
+          access.documentsOff = false;
+        }
+        await visitHelp(site);
+        assert.ok(await storedDraft(site) === null);
+      });
+    }
+
     for (const corrected of [true, false]) {
       await scenario(`first write at quota followed by ${corrected ? 'clock correction' : 'native retries'}`, async site => {
         await site.createDocument();
