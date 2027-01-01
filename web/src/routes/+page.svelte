@@ -100,7 +100,7 @@
       const sameDoc = pending?.target === target;
       const sameAttempt = !!pending?.sent.some(id => ids.includes(id));
       const keepPending = sameDoc && !sameAttempt && (pending.after ? ids.includes(pending.after)
-        : !form.native && !!pending.sent.length && (!saved || form.body === saved.body));
+        : !form.native && !!pending.sent.length && !!saved && form.body === saved.body);
       if ((form.native && !submitted) || keepPending) {
         if (sameDoc) {
           draft = { data, body: pending.body };
@@ -180,12 +180,26 @@
         body: new URLSearchParams(formData as unknown as URLSearchParams)
       });
       const text = await response.text();
-      let result: ReturnType<typeof deserialize>;
+      let parsed: ReturnType<typeof deserialize> | undefined;
       try {
-        result = deserialize(text);
+        parsed = text === '' && !response.ok ? undefined : deserialize(text);
+      } catch (cause) {
+        if (response.ok && !response.redirected) throw cause;
+      }
+      let result: ReturnType<typeof deserialize>;
+      if (parsed?.type === 'success' || parsed?.type === 'failure' || parsed?.type === 'redirect' || parsed?.type === 'error') {
+        result = parsed;
         if (result.type === 'error' || result.type === 'failure') result.status = response.status;
-      } catch {
-        result = { type: 'error', status: response.status, error: undefined as unknown as App.Error };
+      } else if (response.redirected) {
+        result = { type: 'redirect', status: 303, location: response.url };
+      } else if (response.ok) {
+        throw new Error('Unexpected response');
+      } else {
+        const plain = parsed && typeof parsed === 'object' && 'message' in parsed
+          && typeof (parsed as { message: unknown }).message === 'string';
+        result = plain
+          ? { type: 'error', status: response.status, error: parsed as unknown as App.Error }
+          : { type: 'error', status: undefined, error: undefined as unknown as App.Error };
       }
       // Only retire this submission's exact entry, including the sign-in, save IDs and text.
       const head = result.type === 'success' && result.data?.savedHead as Omit<Document, 'body'>;

@@ -515,7 +515,7 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       assert.equal((await storedDraft(site))?.body, newer);
     });
 
-    await scenario('submitting a server-rendered form before hydration preserves an interrupted draft', async site => {
+    await scenario('submitting an unchanged server-rendered form before hydration preserves an interrupted draft when saved is readable', async site => {
       const { page, editor } = site;
       const release = Promise.withResolvers();
       await interruptSave(site);
@@ -523,17 +523,96 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       try {
         await page.reload({ waitUntil: 'commit' });
         await editor.waitFor();
-        access.documentsOff = true;
+        access.readOnly = true;
         const loaded = page.waitForEvent('load');
         await editor.evaluate(f => f.form.submit());
         release.resolve();
         await loaded;
       } finally {
         release.resolve();
-        access.documentsOff = false;
+        access.readOnly = false;
       }
       await site.ready();
       assert.equal((await storedDraft(site))?.body, older);
+    });
+
+    await scenario('submitting a changed server-rendered form before hydration keeps the new text on native 503', async site => {
+      const { page, editor } = site;
+      const release = Promise.withResolvers();
+      await interruptSave(site);
+      await page.route('**/_app/**/*.js', async r => { await release.promise; await r.continue(); });
+      try {
+        await page.reload({ waitUntil: 'commit' });
+        await editor.fill(newer);
+        access.documentsOff = true;
+        const loaded = page.waitForEvent('load');
+        await editor.evaluate(f => f.form.submit());
+        await loaded;
+      } finally {
+        release.resolve();
+        access.documentsOff = false;
+      }
+      await site.ready();
+      assert.equal(await editor.inputValue(), newer);
+      assert.equal((await storedDraft(site))?.body, newer);
+    });
+
+    for (const [label, status, body, contentType] of [
+      ['HTML 200', 200, '<html><body>Oops</body></html>', 'text/html'],
+      ['non-JSON 403', 403, 'Forbidden', 'text/plain'],
+      ['empty 429', 429, '', 'text/plain'],
+      ['unrecognized JSON 502', 502, '{"ok":false}', 'application/json']
+    ]) {
+      await scenario(`ambiguous ${label} save response stays retryable across Reopen`, async site => {
+        const { page, editor } = site;
+        await site.createDocument();
+        await editor.fill(older);
+        await page.route(isSave, route => route.fulfill({ status, body, contentType }), { times: 1 });
+        await site.button('Save changes').click();
+        await site.says('The save could not be confirmed.');
+        await editor.fill(newer);
+        await page.getByRole('link', { name: 'Reopen saved document' }).click();
+        await site.ready();
+        assert.equal(await editor.inputValue(), newer);
+        await site.says('Your previous save was interrupted.');
+      });
+    }
+
+    for (const [status, retryable] of [[403, false], [503, true]]) {
+      await scenario(`plain JSON ${status} error displays message, requestId, and Reopen`, async site => {
+        const { page, editor } = site;
+        await site.createDocument();
+        await editor.fill(older);
+        const message = `Plain ${status} failure`;
+        const requestId = `req-${status}-test`;
+        await page.route(isSave, route => route.fulfill({
+          status,
+          contentType: 'application/json',
+          body: JSON.stringify({ message, requestId })
+        }), { times: 1 });
+        await site.button('Save changes').click();
+        await site.says(retryable ? 'The save could not be confirmed. Retry or reopen.' : message);
+        await site.says(requestId);
+        await page.getByRole('link', { name: 'Reopen saved document' }).waitFor();
+        if (retryable) {
+          await page.getByRole('link', { name: 'Reopen saved document' }).click();
+          await site.ready();
+          assert.equal(await editor.inputValue(), older);
+          await site.says('Your previous save was interrupted.');
+        }
+      });
+    }
+
+    await scenario('HTTP 303 redirect from save navigates to the target page', async site => {
+      const { page, editor } = site;
+      await site.createDocument();
+      await editor.fill(older);
+      await page.route(isSave, route => route.fulfill({
+        status: 303,
+        headers: { location: origin + '/help' }
+      }), { times: 1 });
+      await site.button('Save changes').click();
+      await page.waitForURL(origin + '/help');
     });
 
     await scenario('Create before hydration keeps additional input delivered during a delayed POST', async site => {
