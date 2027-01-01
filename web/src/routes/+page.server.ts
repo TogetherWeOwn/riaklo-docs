@@ -9,7 +9,9 @@ import type { Actions, PageServerLoad, RequestEvent } from './$types';
 const nativeSaveCookie = '__Host-document-native-save';
 
 function isDraftSnapshot(value: unknown): value is string {
-  return typeof value === 'string' && isUuid(value.slice(0, 36))
+  if (typeof value !== 'string') return false;
+  if (/^unsent-\d{13}$/.test(value)) return true;
+  return isUuid(value.slice(0, 36))
     && (value.length === 36 || /^-\d{13}$/.test(value.slice(36)));
 }
 

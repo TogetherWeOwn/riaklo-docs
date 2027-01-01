@@ -74,7 +74,7 @@ export default {
       element(element) { element.setInnerContent(id); }
     });
     if (html && url.pathname === '/') {
-      const confirmed = response.ok && confirmedDraft && /^[A-Za-z0-9_-]+\.[a-f0-9-]{36}\.[a-f0-9-]{36}(?:-\d{13})?$/.test(confirmedDraft);
+      const confirmed = response.ok && confirmedDraft && /^[A-Za-z0-9_-]+\.[a-f0-9-]{36}\.(?:[a-f0-9-]{36}(?:-\d{13})?|unsent-\d{13})$/.test(confirmedDraft);
       rewriter.on('head', {
         element(element) {
           const attribute = confirmed ? ' data-confirmed-draft="' + confirmedDraft + '"' : '';

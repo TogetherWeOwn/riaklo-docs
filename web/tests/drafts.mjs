@@ -226,13 +226,19 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
     }
 
     for (const [label, saved] of [['Create document', ''], ['Save changes', 'First version']]) {
-      for (const full of [false, true]) {
-        await scenario(`${label} supersedes a pre-upgrade draft with ${full ? 'full' : 'available'} storage`, async site => {
+      for (const storage of ['available', 'full', 'full before any save']) {
+        await scenario(`${label} supersedes a pre-upgrade draft (storage ${storage})`, async site => {
+          const full = storage !== 'available';
           if (saved) await site.createDocument();
           await site.editor.fill(older);
-          await site.dropSave();
-          await site.button(label).click();
-          await site.says('The save could not be confirmed.');
+          if (storage === 'full before any save') {
+            await site.page.getByRole('link', { name: 'Help and FAQs' }).click();
+            await site.editor.waitFor({ state: 'detached' });
+          } else {
+            await site.dropSave();
+            await site.button(label).click();
+            await site.says('The save could not be confirmed.');
+          }
           await site.page.evaluate(() => {
             const key = 'editor-pending-save';
             const draft = JSON.parse(sessionStorage.getItem(key));

@@ -4,7 +4,7 @@ export const clearConfirmedNativeDraft = `(() => {
     const key = 'editor-pending-save';
     const draft = JSON.parse(sessionStorage.getItem(key) || 'null');
     if (!draft || draft.scope !== scope || draft.unavailable || (draft.target ? draft.target !== id : draft.revision)) return;
-    const identity = draft.snapshotId ?? (draft.sent?.at(-1) + '-' + draft.expires);
+    const identity = draft.snapshotId ?? ((draft.sent?.at(-1) ?? 'unsent') + '-' + draft.expires);
     if (identity === snapshot) sessionStorage.removeItem(key);
   } catch {
     // Successful saves remain readable when tab storage is unavailable.
@@ -30,8 +30,9 @@ export const captureNativeDraft = `document.addEventListener('formdata', event =
         sessionStorage.setItem(key, JSON.stringify(draft));
       } catch (error) {
         // A full tab cannot grow the legacy entry. Keep it intact until the save succeeds.
-        if (error.name !== 'QuotaExceededError' || !draft.sent.length) return;
-        draft.snapshotId = draft.sent.at(-1) + '-' + draft.expires;
+        if (error.name !== 'QuotaExceededError') return;
+        // Navigating away can store a draft before the first save attempt.
+        draft.snapshotId = (draft.sent.at(-1) ?? 'unsent') + '-' + draft.expires;
       }
     }
     if (draft.snapshotId) event.formData.set('draft-snapshot', draft.snapshotId);
