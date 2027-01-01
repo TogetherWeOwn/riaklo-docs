@@ -1,23 +1,34 @@
 const key = 'editor-pending-save';
+const nativeKey = 'native-save';
+const seenKey = 's';
+export const confKey = 'confirmation';
+const nowMs = () => Date.now();
 const lifetime = 15 * 60 * 1000;
 const parse = JSON.parse;
 const str = JSON.stringify;
-let ss: Storage | undefined;
-let ls: Storage | undefined;
+const isArray = Array.isArray;
+const isFin = Number.isFinite;
+export const isStr = (v: unknown): v is string => typeof v === 'string';
+export const has = (a: string[], v: string) => a.includes(v);
+export const len = (v: { length: number }) => v.length;
+export const uuid = () => crypto.randomUUID();
 let expiryTimer: ReturnType<typeof setTimeout> | undefined;
 let editing: Deadline | undefined;
 let checkExpiry: (() => void) | undefined;
 let onHide: (() => void) | undefined;
+const rem = (d: Deadline) => d.remaining();
+const rm = (k: string, s: Storage = ss()) => s.removeItem(k);
+const put = (k: string, v: string, s: Storage = ss()) => s.setItem(k, v);
 export const setHide = (fn: () => void) => { onHide = fn; };
 
+const listen = (event: string, fn: () => void, options?: boolean | AddEventListenerOptions) => addEventListener(event, fn, options);
+
 // A suspended tab may resume before its timeout runs, including on an in-app Help page.
-if (typeof window !== 'undefined') {
-  try { ss = sessionStorage; } catch {}
-  try { ls = localStorage; } catch {}
+if (typeof window < 'u') {
   for (const event of ['pageshow', 'visibilitychange', 'focus', 'resume']) {
-    window.addEventListener(event, () => { editing?.remaining(); checkExpiry?.(); }, true);
+    listen(event, () => { editing && rem(editing); checkExpiry?.(); }, true);
   }
-  window.addEventListener('pagehide', () => onHide?.());
+  listen('pagehide', () => onHide?.());
 }
 
 /** A save without a confirmation: what it was aimed at, and why it was refused if that is known. */
@@ -37,11 +48,14 @@ interface PendingSave extends SaveAttempt {
   body: string;
   /** Outgoing save ID when a pre-hydration edit was flushed on pagehide. */
   after?: string;
+  snapshotId?: string;
+  seen?: boolean;
 }
 
-function stored() {
-  return ss!.getItem(key) ?? 'null';
-}
+const ss = () => sessionStorage;
+const ls = () => localStorage;
+const get = (k: string, s: Storage = ss()) => s.getItem(k);
+const stored = () => get(key) ?? 'null';
 
 // timeOrigin puts each page's monotonic clock on the same timeline across navigation.
 // Keep the wall deadline too, since the monotonic clock can pause during sleep.
@@ -50,29 +64,27 @@ const elapsed = () => performance.now() + performance.timeOrigin;
 // Legacy drafts only recorded the wall deadline. Use its epoch timestamp as the
 // elapsed limit too, so loading one after a clock rollback cannot restart its lifetime.
 export function draftDeadline({ expires, end = expires }: { expires: number; end?: number } = {
-  expires: Date.now() + lifetime, end: elapsed() + lifetime
+  expires: nowMs() + lifetime, end: elapsed() + lifetime
 }) {
   return {
     expires,
     end,
     // On a failed write, keep the exact storage snapshot (including 'null' for an empty tab).
-    fallback: '',
+    fb: '',
     remaining() {
       const now = elapsed();
-      return (this.end = Math.min(this.end, now + lifetime, now + expires - Date.now())) - now;
+      return (this.end = Math.min(this.end, now + lifetime, now + expires - nowMs())) - now;
     }
   };
 }
 
 type Deadline = ReturnType<typeof draftDeadline>;
 
-export function setDeadline(next?: Deadline) {
-  return editing = next;
-}
+export const setDeadline = (next?: Deadline) => editing = next;
 
 const ns = (id: FormDataEntryValue) => 'n-' + id;
 const sig = (s: string) => {
-  let h = s.length;
+  let h = len(s);
   for (let i = h; i--;) h = Math.imul(h, 31) + s.charCodeAt(i) | 0;
   return h;
 };
@@ -81,7 +93,8 @@ const sig = (s: string) => {
 // outgoing page to authorize recovery, after its last expiry and input events.
 export let nativeSave: FormDataEntryValue | null;
 export function captureSubmission(data: FormData, deadline: Deadline) {
-  data.set('confirmation', 'native');
+  const n = 'native';
+  data.set(confKey, n);
   try {
     const id = data.get('save');
     // Chromium can serialize the same form again while leaving the page.
@@ -89,15 +102,16 @@ export function captureSubmission(data: FormData, deadline: Deadline) {
     const original = stored();
     nativeSave = id;
     queueMicrotask(() => {
-      if (data.get('confirmation') !== 'native') {
+      if (data.get(confKey) !== n) {
         nativeSave = null;
         return;
       }
-      window.addEventListener('pagehide', () => {
+      listen('pagehide', () => {
         try {
-          if (id && nativeSave === id && deadline.remaining() > 0 && stored() === original) {
-            const payload = str([id, deadline.expires, deadline.end, sig(original)]);
-            try { ss!.setItem('native-save', payload); } catch { ls!.setItem(ns(id), payload); }
+          if (id && nativeSave === id && rem(deadline) > 0 && stored() === original) {
+            const { expires, end } = deadline;
+            const payload = str([id, expires, end, sig(original)]);
+            try { put(nativeKey, payload); } catch { put(ns(id), payload, ls()); }
           }
         } catch {
           // A refusal still shows the submitted text if storage is disabled.
@@ -110,39 +124,36 @@ export function captureSubmission(data: FormData, deadline: Deadline) {
 }
 
 export function clearNative(revision?: string) {
-  try {
-    const note = ss?.getItem('native-save');
-    if (note) {
-      const v = parse(note);
-      if (Array.isArray(v) && v.length === 4 && (v[0] === revision || draftDeadline({ expires: v[1], end: v[2] }).remaining() <= 0)) {
-        ss!.removeItem('native-save');
+  const clear = (store: Storage, k: string, match?: string) => {
+    try {
+      const v = parse(get(k, store) ?? 'null');
+      if (isArray(v) && len(v) === 4 && (!match || v[0] === match)
+        && (v[0] === revision || rem(draftDeadline({ expires: v[1], end: v[2] })) <= 0)) {
+        rm(k, store);
       }
+    } catch {}
+  };
+  try { clear(ss(), nativeKey); } catch {}
+  try {
+    const store = ls();
+    for (let i = len(store); i--;) {
+      const k = store.key(i);
+      if (k?.startsWith('n-')) clear(store, k, k.slice(2));
     }
   } catch {}
-  try {
-    if (!ls) return;
-    for (let i = ls.length; i--;) {
-      const k = ls.key(i);
-      if (!k?.startsWith('n-')) continue;
-      try {
-        const v = parse(ls.getItem(k) ?? 'null');
-        if (Array.isArray(v) && v.length === 4 && v[0] === k.slice(2)
-          && (v[0] === revision || draftDeadline({ expires: v[1], end: v[2] }).remaining() <= 0)) {
-          ls.removeItem(k);
-        }
-      } catch {}
-    }
-  } catch {
-    // Storage may be disabled.
-  }
 }
 
 export function nativeDeadline(id: string) {
+  const take = (fn: () => Storage, k: string) => {
+    try {
+      const s = fn();
+      const v = get(k, s);
+      rm(k, s);
+      return v;
+    } catch {}
+  };
   try {
-    const k = ns(id);
-    let note: string | null = null;
-    try { note = ss!.getItem('native-save'); ss!.removeItem('native-save'); } catch {}
-    try { note ??= ls!.getItem(k); ls!.removeItem(k); } catch {}
+    const note = take(ss, nativeKey) ?? take(ls, ns(id));
     clearNative();
     if (!note) return;
     const [save, expires, end, expected] = parse(note);
@@ -152,67 +163,87 @@ export function nativeDeadline(id: string) {
   }
 }
 
+// A save that never fit cannot replace a draft typed on a later visit.
+// Check storage even if the return read is still loading the editor.
+export function canRefresh(id: string) {
+  try {
+    const t = parse(stored())?.target;
+    return t !== id && t !== '';
+  } catch {
+    return false;
+  }
+}
+
 function scheduleExpiry(value: string, deadline: Deadline) {
   checkExpiry = function check() {
     if (checkExpiry !== check) return;
     clearTimeout(expiryTimer);
-    editing?.remaining();
-    const remaining = deadline.remaining();
+    editing && rem(editing);
+    const remaining = rem(deadline);
     // Check periodically for a forward clock jump even if the tab stays active.
     if (remaining > 0) expiryTimer = setTimeout(check, Math.min(remaining, 60_000));
-    else {
-      checkExpiry = undefined;
-      forgetPendingSave(value);
-    }
+    else forgetPendingSave(value);
   };
   checkExpiry();
 }
 
+export const markSeen = (raw: string) => { try { return put(seenKey, '' + sig(raw)), 1; } catch {} };
+
 export function forgetPendingSave(expected?: string) {
   try {
-    if (!expected || stored() === expected) {
-      ss!.removeItem(key);
+    // A return read may have expired this copy before its confirmation arrived.
+    const current = expected && stored();
+    if (!expected || current === expected || current === 'null') {
+      rm(key);
+      rm(seenKey);
       clearTimeout(expiryTimer);
       checkExpiry = undefined;
+      if (!expected) clearNative();
+      return true;
     }
-    if (!expected) clearNative();
   } catch {
     // Browsers can disable storage. The open editor still keeps the draft.
   }
 }
 
 export function rememberPendingSave(scope: string | undefined, draft: PendingSave, deadline: Deadline, expected?: string) {
-  if (!scope || deadline.remaining() <= 0) return;
+  if (!scope || rem(deadline) <= 0) return;
   try {
     const current = stored();
     // A refusal may update only the copy left by its own request.
     if (expected && current !== expected) return;
     // A delayed write may replace its own fallback, never a different edit.
-    if (deadline.fallback && current !== 'null' && current !== deadline.fallback) return;
+    const fb = deadline.fb;
+    if (fb && current !== 'null' && current !== fb) return;
+    const { expires, end } = deadline;
     let snapshotId: string | undefined;
     try {
       const existing = parse(current);
-      if (existing?.scope === scope && existing.expires === deadline.expires
-        && existing.end === deadline.end && typeof existing.snapshotId === 'string') {
-        snapshotId = existing.snapshotId;
+      const sid = existing?.snapshotId;
+      if (existing?.scope === scope && existing.expires === expires
+        && existing.end === end && isStr(sid)) {
+        snapshotId = sid;
       }
     } catch {}
-    const value = str({ ...draft, scope, expires: deadline.expires, end: deadline.end, snapshotId: snapshotId ?? crypto.randomUUID() });
+    const value = str({ ...draft, scope, expires, end, snapshotId: snapshotId ?? uuid() });
     try {
-      ss!.setItem(key, value);
-      deadline.fallback = '';
+      put(key, value);
+      deadline.fb = '';
       scheduleExpiry(value, deadline);
       return value;
     } catch {
       // When the retry doesn't fit, it still supersedes the last stored attempt in this sign-in
       // if confirmed. Keep that exact copy until then, just as when the write succeeded.
-      const previous = stored();
-      deadline.fallback = previous;
-      if (previous === 'null') scheduleExpiry(previous, deadline);
-      const pending = parse(previous);
-      if (pending?.scope === scope && draft.sent.includes(pending.sent.at(-1))) {
-        if (Number.isFinite(pending.expires)) scheduleExpiry(previous, draftDeadline(pending));
-        return previous;
+      deadline.fb = current;
+      if (current === 'null') {
+        scheduleExpiry(current, deadline);
+        return current;
+      }
+      const pending = parse(current);
+      const ps = pending?.sent;
+      if (pending?.scope === scope && isArray(ps) && has(draft.sent, ps.at(-1))) {
+        if (isFin(pending.expires)) scheduleExpiry(current, draftDeadline(pending));
+        return current;
       }
     }
   } catch {
@@ -220,17 +251,18 @@ export function rememberPendingSave(scope: string | undefined, draft: PendingSav
   }
 }
 
-export function readPendingSave(scope: string | undefined): (PendingSave & { deadline: Deadline }) | undefined {
+export function readPendingSave(scope: string | undefined): { pending: PendingSave & { deadline: Deadline }; raw: string } | undefined {
   try {
-    const snapshot = stored();
-    const value = parse(snapshot);
-    if (scope && value?.scope === scope && Number.isFinite(value.expires)
-      && typeof value.revision === 'string' && typeof value.body === 'string'
-      && Array.isArray(value.sent)) {
-      value.deadline = draftDeadline(value);
-      if (value.deadline.remaining() > 0) {
-        scheduleExpiry(snapshot, value.deadline);
-        return value;
+    const raw = stored();
+    const pending = parse(raw);
+    if (scope && pending?.scope === scope && isFin(pending.expires)
+      && isStr(pending.revision) && isStr(pending.body)
+      && isArray(pending.sent)) {
+      const deadline = pending.deadline = draftDeadline(pending);
+      if (rem(deadline) > 0) {
+        pending.seen = get(seenKey) === '' + sig(raw);
+        scheduleExpiry(raw, deadline);
+        return { pending, raw };
       }
     }
   } catch {

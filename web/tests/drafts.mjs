@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { assertFocused, downloadWithKeyboard, tabTo } from './a11y-site.mjs';
 import { withEditorSite } from './editor-site.mjs';
 
 const older = 'Older text';
@@ -9,9 +10,10 @@ const isSave = url => url.search.startsWith('?/save');
 // The switches that these cases need exist only on the local site.
 test('the newest draft survives a refused save and a lost reply', { skip: !!process.env.A11Y_URL }, async t => {
   await withEditorSite(async ({ browser, origin, signInAs, access, ignoreHTTPSErrors }) => {
+    const storedDraft = site => site.page.evaluate(() => JSON.parse(sessionStorage.getItem('editor-pending-save')));
     let members = 0;
-    const scenario = (name, exercise) => t.test(name, async () => {
-      const context = await browser.newContext({ ignoreHTTPSErrors });
+    const scenario = (name, exercise, options) => t.test(name, async () => {
+      const context = await browser.newContext({ ignoreHTTPSErrors, ...options });
       await context.route('https://static.cloudflareinsights.com/**', route => route.abort());
       const page = await context.newPage();
       page.setDefaultTimeout(10_000);
@@ -37,16 +39,19 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
         },
         saved: () => page.getByRole('status').filter({ hasText: /^Saved$/ }).waitFor(),
         unsaved: () => page.getByRole('status').filter({ hasText: /^Unsaved changes$/ }).waitFor(),
-        async saveElsewhere(text) {
+        async saveElsewhere(text, action = 'Save changes') {
           const device = await browser.newContext({ ignoreHTTPSErrors, javaScriptEnabled: false });
           try {
             await signInAs(device, member);
             const other = await device.newPage();
             await other.goto(origin);
             await other.getByRole('textbox', { name: 'Document Markdown' }).fill(text);
-            await other.getByRole('button', { name: 'Save changes', exact: true }).click();
+            await other.getByRole('button', { name: action, exact: true }).click();
             await other.getByRole('status').filter({ hasText: /^Saved$/ }).waitFor();
             assert.equal(await other.getByRole('textbox', { name: 'Document Markdown' }).inputValue(), text);
+            const link = other.getByRole('link', { name: 'Export text' });
+            const id = new URL(await link.getAttribute('href'), origin).searchParams.get('document');
+            return { id, revision: await other.locator('select[name="revision"]').inputValue() };
           } finally {
             await device.close();
           }
@@ -56,27 +61,35 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
           await button('Create document').click();
           await site.saved();
         },
-        // Let the Worker finish under the original sign-in, then hold its reply across a link click.
         async holdSuccess() {
           await site.createDocument();
           await editor.fill(older);
+          await site.holdThroughHelp('Save changes');
+        },
+        // Let the Worker finish under the original sign-in, then hold its reply across a link click.
+        async holdThroughHelp(action) {
           await page.evaluate(() => {
             const send = window.fetch;
             window.fetch = async (...args) => {
               const response = await send(...args);
               if (new URL(response.url).search.startsWith('?/save')) {
                 window.fetch = send;
-                window.saveResult = (await response.clone().json()).type;
-                await new Promise(resolve => { window.releaseSave = resolve; });
+                window.saveResult = await response.clone().json();
+                await new Promise((resolve, reject) => {
+                  window.releaseSave = resolve;
+                  window.loseSave = () => reject(new TypeError('Failed to fetch'));
+                });
               }
               return response;
             };
           });
-          await button('Save changes').click();
+          await button(action).click();
           await page.waitForFunction(() => window.releaseSave !== undefined);
-          assert.equal(await page.evaluate(() => window.saveResult), 'success');
+          const result = await page.evaluate(() => window.saveResult);
+          assert.equal(result.type, 'success');
           await page.getByRole('link', { name: 'Help and FAQs' }).click();
           await editor.waitFor({ state: 'detached' });
+          return result;
         },
         async releaseSuccess() {
           await page.evaluate(() => window.releaseSave());
@@ -131,10 +144,50 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
         await site.open();
         await exercise(site);
       } finally {
-        for (const limit of ['readOnly', 'documentsOff', 'siteOff', 'closing']) access[limit] = false;
+        for (const limit of ['readOnly', 'documentsOff', 'siteOff', 'closing', 'failGet']) access[limit] = false;
         await context.close();
       }
     });
+
+    for (const failed of [false, true, 'deleted']) {
+      await scenario(`typing before the editor scripts arrive survives hydration (interrupted save: ${failed})`, async site => {
+        await site.createDocument();
+        if (failed) {
+          if (failed === 'deleted') await access.deleteDocument();
+          else await site.dropSave();
+          await site.editor.fill(older);
+          await site.button('Save changes').click();
+          if (failed === 'deleted') await site.copyOnly(older);
+          else await site.says('The save could not be confirmed.');
+        }
+        const release = Promise.withResolvers();
+        await site.page.route('**/_app/**/*.js', async route => {
+          await release.promise;
+          await route.continue();
+        });
+        try {
+          await site.page.reload({ waitUntil: 'commit' });
+          await site.editor.fill(newer);
+        } finally {
+          release.resolve();
+        }
+        await site.ready();
+        assert.equal(await site.editor.inputValue(), newer);
+        if (failed === 'deleted') {
+          await site.copyOnly(newer);
+          assert.equal((await storedDraft(site)).body, older);
+          await site.throughHelpAndBack();
+          await site.copyOnly(older);
+          return;
+        }
+        if (failed) assert.equal((await storedDraft(site)).body, newer);
+        else await site.unsaved();
+        await site.button(failed ? 'Retry save' : 'Save changes').click();
+        await site.saved();
+        await site.open();
+        assert.equal(await site.editor.inputValue(), newer);
+      });
+    }
 
     for (const revision of ['its revision', 'a blank revision']) {
       await scenario(`a native save refused after a deletion, with ${revision}`, async site => {
@@ -225,7 +278,66 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       }
     }
 
-    const storedDraft = site => site.page.evaluate(() => JSON.parse(sessionStorage.getItem('editor-pending-save')));
+    await scenario('a late successful save refreshes a read-only editor', async site => {
+      await site.createDocument();
+      await site.editor.fill(older);
+      const put = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      access.beforePut = () => {
+        put.resolve();
+        return release.promise;
+      };
+      try {
+        await site.button('Save changes').click();
+        await put.promise;
+        await site.page.getByRole('link', { name: 'Help and FAQs' }).click();
+        await site.editor.waitFor({ state: 'detached' });
+        access.readOnly = true;
+        await site.page.goBack();
+        await site.editor.waitFor();
+        await site.ready();
+        release.resolve();
+        await site.saved();
+        assert.equal(await site.editor.inputValue(), older);
+      } finally {
+        release.resolve();
+        access.beforePut = undefined;
+      }
+    });
+
+    for (const first of ['available', 'dropSave', 'dropReply']) {
+      const full = first !== 'available';
+      await scenario(`late confirmation after repeated read-only navigation with ${first}`, async site => {
+        if (full) await retryWithFullStorage(site, first);
+        else {
+          await site.createDocument();
+          await site.editor.fill(newer);
+        }
+        const put = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        access.beforePut = () => {
+          put.resolve();
+          return release.promise;
+        };
+        try {
+          await site.button(full ? 'Retry save' : 'Save changes').click();
+          await put.promise;
+          access.readOnly = true;
+          await site.throughHelpAndBack();
+          await site.throughHelpAndBack();
+          if (first === 'dropReply') await site.saved();
+          else await site.says('You cannot save right now.');
+          release.resolve();
+          await site.page.waitForFunction(body => document.querySelector('textarea')?.value === body, newer);
+          await site.saved();
+          assert.equal(await site.editor.inputValue(), newer);
+        } finally {
+          release.resolve();
+          access.beforePut = undefined;
+        }
+      });
+    }
+
     async function interruptSave(site, loss = 'dropSave') {
       await site.createDocument();
       await site.page.clock.install();
@@ -636,6 +748,116 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
           await site.says('Your previous save was interrupted.');
         }
       });
+    }
+
+    await scenario('an early save reply refreshes an editor whose old read is still loading', async site => {
+      await site.createDocument();
+      await site.editor.fill(older);
+      const put = Promise.withResolvers();
+      const get = Promise.withResolvers();
+      const releasePut = Promise.withResolvers();
+      const releaseGet = Promise.withResolvers();
+      access.beforePut = () => {
+        put.resolve();
+        return releasePut.promise;
+      };
+      try {
+        await site.button('Save changes').click();
+        await put.promise;
+        await site.page.getByRole('link', { name: 'Help and FAQs' }).click();
+        await site.editor.waitFor({ state: 'detached' });
+        access.readOnly = true;
+        access.beforeGet = () => {
+          get.resolve();
+          return releaseGet.promise;
+        };
+        const opened = site.page.goBack();
+        await get.promise;
+        releasePut.resolve();
+        await site.page.waitForFunction(() => sessionStorage.getItem('editor-pending-save') === null);
+        releaseGet.resolve();
+        await opened;
+        await site.saved();
+        assert.equal(await site.editor.inputValue(), older);
+      } finally {
+        releasePut.resolve();
+        releaseGet.resolve();
+        access.beforePut = undefined;
+        access.beforeGet = undefined;
+      }
+    });
+
+    for (const [mode, repeat] of [
+      ['ordinary', 1],
+      ['ordinary', 2],
+      ['full', 1],
+      ['full', 2],
+      ['live other', 1],
+      ['expired other', 1]
+    ]) {
+      for (const settleFirst of [false, true]) {
+        await scenario(`a save confirmed during a same-page read-only return refreshes (${mode}, x${repeat}, settled:${settleFirst})`, async site => {
+          const { page, editor } = site;
+          await site.createDocument();
+          if (mode.endsWith('other')) {
+            const expired = mode.startsWith('expired');
+            await editor.fill(older);
+            await site.dropSave();
+            await site.button('Save changes').click();
+            await site.says('The save could not be confirmed.');
+            await page.evaluate(expired => {
+              const draft = JSON.parse(sessionStorage.getItem('editor-pending-save'));
+              sessionStorage.setItem('editor-pending-save', JSON.stringify({
+                ...draft,
+                target: 'other-doc',
+                revision: 'other-rev',
+                sent: [],
+                body: 'A',
+                expires: Date.now() + (expired ? -60_000 : 60_000)
+              }));
+            }, expired);
+          }
+          if (mode !== 'ordinary') await fillStorageTight(site);
+          await editor.fill(newer);
+          const put = Promise.withResolvers();
+          const releasePut = Promise.withResolvers();
+          access.beforePut = () => {
+            put.resolve();
+            return releasePut.promise;
+          };
+          try {
+            const reply = page.waitForResponse(response => isSave(new URL(response.url())));
+            await site.button(mode.endsWith('other') ? 'Retry save' : 'Save changes').click();
+            await put.promise;
+            access.readOnly = true;
+            const link = page.getByRole('banner').getByRole('link');
+            if (settleFirst) await site.revisit();
+            await holdNextRead(page);
+            await link.click();
+            await page.waitForFunction(() => !!window.releaseRead);
+            if (repeat > 1) {
+              await holdNextRead(page);
+              await link.click();
+              await page.waitForTimeout(100);
+            }
+            access.beforePut = undefined;
+            releasePut.resolve();
+            assert.equal((await (await reply).json()).type, 'success');
+            await page.waitForFunction(body => document.querySelector('textarea')?.value === body, newer);
+            await site.saved();
+            await page.evaluate(() => window.releaseRead?.());
+            await site.ready();
+            await page.waitForFunction(body => document.querySelector('textarea')?.value === body, newer);
+            await site.saved();
+            assert.equal(await editor.inputValue(), newer);
+            if (mode === 'live other') assert.equal((await storedDraft(site))?.target, 'other-doc');
+          } finally {
+            releasePut.resolve();
+            await page.evaluate(() => window.releaseRead?.()).catch(() => {});
+            access.beforePut = undefined;
+          }
+        });
+      }
     }
 
     for (const status of [400, 403, 409, 429]) {
@@ -1585,9 +1807,12 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       await site.saved();
       await site.ready();
       await site.editor.fill(newer);
-      await site.throughHelpAndBack();
-      await site.unsaved();
-      assert.equal(await site.editor.inputValue(), newer);
+      // Recovered unsent text lives only in the writable editor between visits.
+      for (let i = 0; i < 2; i++) {
+        await site.throughHelpAndBack();
+        await site.unsaved();
+        assert.equal(await site.editor.inputValue(), newer);
+      }
     });
 
     for (const native of [false, true]) {
@@ -1685,12 +1910,16 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       await site.hiddenFromNextMember();
     });
 
-    async function retryWithFullStorage(site) {
+    async function interruptDocSave(site, first) {
       await site.createDocument();
       await site.editor.fill(older);
-      await site.dropSave();
+      await site[first]();
       await site.button('Save changes').click();
       await site.says('The save could not be confirmed.');
+    }
+
+    async function retryWithFullStorage(site, first = 'dropSave') {
+      await interruptDocSave(site, first);
       // The last failed draft fits, but neither the next edit nor its retry can replace it.
       await site.page.evaluate(() => {
         const set = Storage.prototype.setItem;
@@ -1702,11 +1931,10 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       await site.editor.fill(newer);
     }
 
-    await scenario('a late success after the reopened editor retried the same fallback draft', async site => {
-      await retryWithFullStorage(site);
-      // Hold the first retry before it reaches the network. Only the second retry goes
-      // through Playwright's abort handler, even though both target the same URL.
+    async function holdRetryThroughHelp(site) {
+      // Pause before the network so Playwright can fail another save to the same URL.
       await site.page.evaluate(() => {
+        window.releaseSave = undefined;
         const send = window.fetch;
         window.fetch = async (...args) => {
           const [input] = args;
@@ -1720,6 +1948,950 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       await site.button('Retry save').click();
       await site.page.waitForFunction(() => window.releaseSave !== undefined);
       await site.throughHelpAndBack();
+    }
+
+    async function releaseHeldSuccess(site) {
+      const replied = site.page.waitForResponse(reply => isSave(new URL(reply.url())));
+      await site.page.evaluate(() => window.releaseSave());
+      const reply = await replied;
+      assert.equal((await reply.json()).type, 'success');
+      await site.ready();
+    }
+
+    const finalText = 'C'.repeat(100);
+
+    for (const body of [older, 'Document B']) {
+      await scenario(`opening another document preserves an unsaved draft (identical body: ${body === older})`, async site => {
+        const { page, editor } = site;
+        await site.createDocument();
+        const link = page.getByRole('link', { name: 'Export text' });
+        const idA = new URL(await link.getAttribute('href'), origin).searchParams.get('document');
+        const restoreA = await access.snapshotDocument();
+        await access.deleteDocument();
+        const { id: idB } = await site.saveElsewhere(body, 'Create document');
+        assert.ok(idA && idB && idA !== idB);
+        const restoreB = await access.snapshotDocument();
+
+        const open = async id => {
+          assert.equal((await page.goto(origin + '/?document=' + id)).status(), 200);
+          await site.ready();
+        };
+        await restoreA();
+        await open(idA);
+        await editor.fill(older);
+        await site.unsaved();
+        await page.getByRole('link', { name: 'Help and FAQs' }).click();
+        await editor.waitFor({ state: 'detached' });
+        const pending = await storedDraft(site);
+        assert.equal(pending.target, idA);
+        assert.equal(pending.body, older);
+        assert.deepEqual(pending.sent, []);
+
+        await restoreB();
+        await open(idB);
+        const bodyOnB = await editor.inputValue();
+        const pendingOnB = await storedDraft(site);
+
+        await restoreA();
+        await open(idA);
+        assert.deepEqual(
+          { bodyOnB, pendingOnB, bodyOnA: await editor.inputValue() },
+          { bodyOnB: body, pendingOnB: pending, bodyOnA: older }
+        );
+        await site.unsaved();
+      });
+    }
+
+    // Exhaust the browser's real quota, leaving less than 64 characters free.
+    async function fillStorageTight(site) {
+      await site.page.evaluate(() => {
+        for (let size = 1024 * 1024; size >= 32; size /= 8) {
+          const block = 'x'.repeat(size);
+          try {
+            while (true) sessionStorage.setItem('fill-' + sessionStorage.length, block);
+          } catch (error) {
+            if (error.name !== 'QuotaExceededError') throw error;
+          }
+        }
+      });
+    }
+
+    for (const [expired, replacement] of [
+      [false], [true], [false, 'before reply'], [true, 'before reply'], [false, 'during return read']
+    ]) {
+      await scenario(`a late save with full storage and another document's draft (expired: ${expired}, replacement: ${replacement ?? 'none'})`, async site => {
+        const { page, editor } = site;
+        await site.createDocument();
+        await site.dropSave();
+        await editor.fill(older);
+        await site.button('Save changes').click();
+        await site.says('The save could not be confirmed.');
+        const original = await storedDraft(site);
+        await access.deleteDocument();
+        await site.saveElsewhere('Document B', 'Create document');
+        await site.open();
+        assert.equal(await editor.inputValue(), 'Document B');
+        assert.deepEqual(await storedDraft(site), original);
+        await fillStorageTight(site);
+        await editor.fill(finalText.repeat(10));
+        const revision = await page.locator('input[name="save"]').inputValue();
+        const held = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        access.beforePut = () => {
+          held.resolve();
+          return release.promise;
+        };
+        try {
+          const reply = page.waitForResponse(response => isSave(new URL(response.url())));
+          await site.button('Save changes').click();
+          await held.promise;
+          assert.deepEqual(await storedDraft(site), original);
+          if (expired) await page.clock.setFixedTime(original.expires);
+          if (replacement) {
+            await site.throughHelpAndBack();
+            await editor.fill('C');
+            await site.unsaved();
+          }
+          access.readOnly = true;
+          const racing = replacement === 'during return read';
+          if (racing) await holdNextRead(page);
+          const opened = site.throughHelpAndBack();
+          if (racing) await page.waitForFunction(() => !!window.releaseRead);
+          else {
+            await opened;
+            assert.equal(await editor.inputValue(), replacement ? 'C' : 'Document B');
+          }
+          const reads = trackReads(page);
+          release.resolve();
+          assert.equal((await (await reply).json()).type, 'success');
+          if (racing) await page.evaluate(() => window.releaseRead());
+          await opened;
+          if (replacement) {
+            await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+            assert.equal((await storedDraft(site)).body, 'C');
+            assert.deepEqual(reads, []);
+            assert.equal(await editor.inputValue(), 'C');
+            await site.says('You cannot save right now.');
+            return;
+          }
+          await page.locator(`select[name="revision"] option[value="${revision}"]`).waitFor({ state: 'attached', timeout: 5000 });
+          assert.deepEqual(await storedDraft(site), expired ? null : original);
+          assert.ok(await editor.inputValue() === finalText.repeat(10));
+          await site.saved();
+        } finally {
+          release.resolve();
+          access.beforePut = undefined;
+        }
+      });
+    }
+
+    function trackReads(page) {
+      const reads = [];
+      page.on('request', request => {
+        const path = new URL(request.url()).pathname;
+        if (request.isNavigationRequest() || path === '/__data.json') reads.push(path);
+      });
+      return reads;
+    }
+
+    // Keep the write behind the return reads, then deliver the real action response.
+    async function holdAcrossVisits(site, creating, exercise, { unchanged = false } = {}) {
+      const { page, editor } = site;
+      if (!creating) await site.createDocument();
+      if (!unchanged) await editor.fill(older);
+      const put = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      access.beforePut = () => {
+        put.resolve();
+        return release.promise;
+      };
+      try {
+        await site.button(creating ? 'Create document' : 'Save changes').click();
+        await put.promise;
+        const original = await storedDraft(site);
+        await site.throughHelpAndBack();
+        if (unchanged) await site.saved();
+        else await site.says('Your previous save was interrupted.');
+        assert.equal(await editor.isEditable(), true);
+        await page.clock.setFixedTime(original.expires - 10_000);
+        await exercise(original, async () => {
+          const reply = page.waitForResponse(response => isSave(new URL(response.url())));
+          release.resolve();
+          const ack = await (await reply).json();
+          assert.equal(ack.type, 'success');
+          assert.ok(ack.data.includes(original.sent.at(-1)));
+          await site.ready();
+        });
+      } finally {
+        release.resolve();
+        access.beforePut = undefined;
+      }
+    }
+
+    for (const creating of [true, false]) {
+      for (const visits of [1, 2]) {
+        await scenario(`a held ${creating ? 'create' : 'update'} across a writable visit and ${visits} read-only ${visits === 1 ? 'visit' : 'visits'}`, site =>
+          holdAcrossVisits(site, creating, async (original, acknowledge) => {
+            const { page, editor } = site;
+            access.readOnly = true;
+            for (let i = 0; i < visits; i++) {
+              await site.throughHelpAndBack();
+              await site.says('You cannot save right now.');
+              assert.equal(await editor.isEditable(), false);
+            }
+            const pending = await storedDraft(site);
+            const reads = trackReads(page);
+            await acknowledge();
+            assert.deepEqual(pending, original);
+            await site.saved();
+            assert.equal(await storedDraft(site), null);
+            assert.equal(await editor.inputValue(), older);
+            assert.equal(await page.locator('select[name="revision"]').inputValue(), original.sent.at(-1));
+            assert.equal((await page.getByRole('alert').textContent()).trim(), '');
+            assert.deepEqual(reads, ['/__data.json']);
+          }));
+      }
+    }
+
+    await scenario('editing back to the submitted text gives the draft its own deadline', site =>
+      holdAcrossVisits(site, false, async (original, acknowledge) => {
+        await site.editor.fill(newer);
+        await site.editor.fill(older);
+        const replacement = await storedDraft(site);
+        assert.ok(replacement.expires > original.expires);
+        assert.ok(replacement.end > original.end);
+        assert.notEqual(replacement.snapshotId, original.snapshotId);
+        assert.deepEqual({ ...replacement, expires: original.expires, end: original.end, snapshotId: original.snapshotId }, original);
+        access.readOnly = true;
+        await site.throughHelpAndBack();
+        const reads = trackReads(site.page);
+        await acknowledge();
+        assert.deepEqual(await storedDraft(site), replacement);
+        await site.says('You cannot save right now.');
+        assert.deepEqual(reads, []);
+      }));
+
+    for (const creating of [true, false]) {
+      await scenario(`an unchanged writable visit respects expiry before a late ${creating ? 'create' : 'update'}`, site =>
+        holdAcrossVisits(site, creating, async (original, acknowledge) => {
+          access.readOnly = true;
+          await site.throughHelpAndBack();
+          assert.equal(await site.editor.inputValue(), older);
+          await site.page.clock.setFixedTime(original.expires);
+          await site.throughHelpAndBack();
+          assert.equal(await storedDraft(site), null);
+          assert.equal(await site.editor.inputValue(), creating ? '' : 'First version');
+          await acknowledge();
+          await site.saved();
+          assert.equal(await site.editor.inputValue(), older);
+        }));
+    }
+
+    for (const edit of [false, true]) {
+      await scenario(`a return read confirms the held save before an external edit (local edit: ${edit})`, async site => {
+        const { page, editor } = site;
+        await site.holdSuccess();
+        const pending = await storedDraft(site);
+        const reads = trackReads(page);
+        await page.goBack();
+        await site.saved();
+        assert.equal(await editor.inputValue(), older);
+        assert.equal(await page.locator('select[name="revision"]').inputValue(), pending.sent.at(-1));
+        if (edit) await editor.fill('Local draft');
+
+        await page.getByRole('link', { name: 'Help and FAQs' }).click();
+        await editor.waitFor({ state: 'detached' });
+        await site.saveElsewhere(newer);
+        const read = page.waitForResponse(reply => new URL(reply.url()).pathname === '/__data.json');
+        await page.goBack();
+        assert.ok((await (await read).text()).includes(newer));
+        await editor.waitFor();
+        await site.ready();
+        assert.equal(await editor.isEditable(), true);
+        await site.releaseSuccess();
+        assert.equal(await editor.inputValue(), edit ? 'Local draft' : newer);
+        assert.equal((await page.getByRole('alert').textContent()).trim(), '');
+        if (edit) await site.unsaved();
+        else await site.saved();
+        assert.deepEqual(reads, ['/__data.json', '/__data.json']);
+      });
+    }
+
+    for (const creating of [true, false]) {
+      await scenario(`a late ${creating ? 'create' : 'update'} preserves a newer saved read-only revision during an outage`, async site => {
+        const { page, editor } = site;
+        if (!creating) await site.createDocument();
+        await editor.fill('B');
+        const ack = await site.holdThroughHelp(creating ? 'Create document' : 'Save changes');
+        const pending = await storedDraft(site);
+        const { id, revision } = await site.saveElsewhere('B');
+        assert.ok(ack.data.includes(id) && ack.data.includes(pending.sent.at(-1)));
+        assert.ok(revision && revision !== pending.sent.at(-1));
+        access.readOnly = true;
+        await page.goBack();
+        await site.saved();
+        const head = page.locator('select[name="revision"]');
+        assert.equal(await head.inputValue(), revision);
+        await tabTo(page, editor);
+        const reads = trackReads(page);
+        access.failGet = true;
+        await site.releaseSuccess();
+        await page.waitForFunction(() => sessionStorage.getItem('editor-pending-save') === null);
+        await site.ready();
+        assert.deepEqual(reads, []);
+        await assertFocused(editor);
+        assert.equal(await editor.isEditable(), false);
+        assert.equal(await editor.inputValue(), 'B');
+        assert.equal(await head.inputValue(), revision);
+        await site.saved();
+        access.failGet = false;
+        access.readOnly = false;
+        await site.saveElsewhere(newer);
+        await site.throughHelpAndBack();
+        assert.equal(await editor.inputValue(), newer);
+        await site.saved();
+      });
+
+      await scenario(`a stale read-only ${creating ? 'create' : 'update'} stays recoverable during a read outage`, site =>
+        holdAcrossVisits(site, creating, async (original, acknowledge) => {
+          access.readOnly = true;
+          await site.throughHelpAndBack();
+          await site.says('You cannot save right now.');
+          await tabTo(site.page, site.editor);
+          access.failGet = true;
+          await acknowledge();
+          await site.says('Could not refresh the saved document.');
+          assert.ok(await site.page.getByRole('alert').locator('code').textContent());
+          assert.equal(await site.page.getByRole('status').filter({ hasText: /^Saved$/ }).count(), 0);
+          await assertFocused(site.editor);
+          assert.equal(await site.editor.inputValue(), older);
+          assert.equal(await storedDraft(site), null);
+          access.failGet = false;
+          await site.page.getByRole('link', { name: 'Reopen saved document' }).click();
+          await site.saved();
+          assert.equal(await site.page.locator('select[name="revision"]').inputValue(), original.sent.at(-1));
+        }));
+    }
+
+    await scenario('a late update refreshes its actual predecessor even with identical text', site =>
+      holdAcrossVisits(site, false, async (original, acknowledge) => {
+        access.readOnly = true;
+        await site.throughHelpAndBack();
+        await tabTo(site.page, site.editor);
+        await acknowledge();
+        await site.page.locator(`select[name="revision"] option[value="${original.sent.at(-1)}"]`).waitFor({ state: 'attached' });
+        await site.saved();
+        await assertFocused(site.editor);
+        assert.equal(await site.page.locator('select[name="revision"]').inputValue(), original.sent.at(-1));
+      }, { unchanged: true }));
+
+    await scenario('a late update leaves a changed read-only draft recoverable', site =>
+      holdAcrossVisits(site, false, async (_, acknowledge) => {
+        await site.editor.fill(newer);
+        const changed = await storedDraft(site);
+        assert.equal(changed.body, newer);
+        access.readOnly = true;
+        await site.throughHelpAndBack();
+        await tabTo(site.page, site.editor);
+        const reads = trackReads(site.page);
+        await acknowledge();
+        await site.says('You cannot save right now.');
+        await assertFocused(site.editor);
+        assert.equal(await site.editor.inputValue(), newer);
+        assert.deepEqual(await storedDraft(site), changed);
+        assert.deepEqual(reads, []);
+      }));
+
+    for (const replace of [false, true]) {
+      await scenario(`a return read of identical text does not own the held save (new document: ${replace})`, async site => {
+        await site.holdSuccess();
+        const pending = await storedDraft(site);
+        if (replace) await access.deleteDocument();
+        await site.saveElsewhere(older, replace ? 'Create document' : 'Save changes');
+        await site.page.goBack();
+        await site.saved();
+        assert.notEqual(await site.page.locator('select[name="revision"]').inputValue(), pending.sent.at(-1));
+        assert.deepEqual(await storedDraft(site), pending);
+        await site.releaseSuccess();
+        await site.page.waitForFunction(() => sessionStorage.getItem('editor-pending-save') === null);
+        assert.equal(await site.editor.inputValue(), older);
+        await site.saved();
+      });
+    }
+
+    // Pause just this response at the browser, leaving later navigations free to read.
+    function holdNextRead(page, fail = false) {
+      return page.evaluate(fail => {
+        const send = window.fetch;
+        window.fetch = async (...args) => {
+          const response = await send(...args);
+          if (new URL(response.url).pathname === '/__data.json') {
+            window.fetch = send;
+            await new Promise(resolve => { window.releaseRead = resolve; });
+            if (fail) throw new TypeError('Failed to fetch');
+          }
+          return response;
+        };
+      }, fail);
+    }
+
+    for (const [action, outcome] of [
+      ['Save changes', 'completes'],
+      ['Create document', 'completes'],
+      ['Save changes', 'is lost'],
+      ['Save changes', 'is lost after a newer edit']
+    ]) {
+      await scenario(`confirmed read-only refresh ${outcome} (${action})`, async site => {
+        const { page, editor } = site;
+        if (action === 'Save changes') await site.createDocument();
+        await editor.fill(older);
+        const put = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        access.beforePut = () => {
+          put.resolve();
+          return release.promise;
+        };
+        try {
+          const form = page.locator('form[aria-labelledby="doc"]');
+          const status = form.getByRole('status');
+          const alert = form.getByRole('alert');
+          const reply = page.waitForResponse(response => isSave(new URL(response.url())));
+          await site.button(action).click();
+          await put.promise;
+          access.readOnly = true;
+          await site.throughHelpAndBack();
+          await site.says('You cannot save right now.');
+          assert.equal((await status.textContent()).trim(), '');
+
+          await holdNextRead(page, outcome !== 'completes');
+          release.resolve();
+          assert.equal((await (await reply).json()).type, 'success');
+          await page.waitForFunction(() => !!window.releaseRead);
+          assert.equal(await storedDraft(site), null);
+          assert.equal(await editor.isEditable(), false);
+          assert.equal(await editor.inputValue(), older);
+          assert.deepEqual({
+            status: (await status.textContent()).trim(),
+            alert: (await alert.textContent()).trim()
+          }, { status: 'Refreshing saved document…', alert: '' });
+
+          if (outcome === 'is lost after a newer edit') {
+            access.readOnly = false;
+            await site.throughHelpAndBack();
+            await editor.fill(newer);
+            await site.unsaved();
+          }
+          await page.evaluate(() => window.releaseRead());
+          if (outcome === 'is lost') {
+            await site.says('Could not refresh the saved document.');
+            assert.ok((await alert.locator('code').textContent()).trim());
+            assert.equal((await status.textContent()).trim(), '');
+            assert.equal(await editor.inputValue(), older);
+            await page.getByRole('link', { name: 'Reopen saved document' }).click();
+          }
+          if (outcome === 'is lost after a newer edit') {
+            await site.ready();
+            assert.equal(await editor.inputValue(), newer);
+            await site.unsaved();
+          } else {
+            await site.saved();
+            assert.equal(await editor.inputValue(), older);
+            assert.equal(await editor.isEditable(), false);
+          }
+          assert.equal((await page.getByRole('alert').textContent()).trim(), '');
+        } finally {
+          release.resolve();
+          access.beforePut = undefined;
+        }
+      });
+    }
+
+    const phone = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true };
+    for (const [mode, options, encode] of [
+      ['phone', phone],
+      ['desktop'],
+      ['whitespace', undefined, value => JSON.stringify(value, null, 2)],
+      ['reordered integer keys', undefined, value => '{"10":"extra","2":true,' + JSON.stringify(value).slice(1)]
+    ]) {
+      await scenario(`a confirmation read survives losing the retry reply offline (${mode})`, async site => {
+        const { page, context, editor } = site;
+        await interruptSave(site, 'dropSave');
+        if (encode) {
+          const raw = encode(await storedDraft(site));
+          await page.evaluate(value => sessionStorage.setItem('editor-pending-save', value), raw);
+        }
+        await fillStorageTight(site);
+        await editor.fill(finalText);
+        const revision = await page.locator('input[name="save"]').inputValue();
+        const ack = await site.holdThroughHelp('Retry save');
+        assert.ok(ack.data.includes(revision));
+        assert.equal((await storedDraft(site)).body, older);
+
+        const reads = trackReads(page);
+        await page.goBack();
+        await site.saved();
+        assert.equal(await page.locator('select[name="revision"]').inputValue(), revision);
+        assert.equal(await editor.inputValue(), finalText);
+        const atRead = await storedDraft(site);
+        await context.setOffline(true);
+        await page.evaluate(() => window.loseSave());
+        await site.ready();
+        await site.saved();
+        await context.setOffline(false);
+        await page.reload();
+        await site.ready();
+        assert.equal(await editor.inputValue(), finalText);
+        await site.saved();
+        assert.equal(await storedDraft(site), null);
+        assert.equal(atRead, null);
+        assert.deepEqual(reads, ['/__data.json', '/']);
+      }, options);
+    }
+
+    await scenario('a confirmation read preserves replacement text with the same save IDs', async site => {
+      await interruptSave(site, 'dropSave');
+      await fillStorageTight(site);
+      await site.editor.fill(finalText);
+      await site.holdThroughHelp('Retry save');
+      const replacement = { ...await storedDraft(site), body: 'Different' };
+      await site.page.evaluate(value => sessionStorage.setItem('editor-pending-save', JSON.stringify(value)), replacement);
+      await site.page.goBack();
+      await site.says('A newer revision exists.');
+      await site.releaseSuccess();
+      assert.deepEqual(await storedDraft(site), replacement);
+      assert.equal(await site.editor.inputValue(), replacement.body);
+    });
+
+    await scenario('a confirmation read preserves an independently rewritten draft with the same fields', async site => {
+      const { page, editor } = site;
+      await interruptSave(site, 'dropSave');
+      await page.evaluate(() => sessionStorage.setItem('reserve', 'x'.repeat(512)));
+      await fillStorageTight(site);
+      await editor.fill(finalText);
+      await site.holdThroughHelp('Retry save');
+
+      const replacement = JSON.stringify(await storedDraft(site), null, 2);
+      await page.evaluate(value => {
+        sessionStorage.removeItem('reserve');
+        sessionStorage.setItem('editor-pending-save', value);
+      }, replacement);
+      await page.goBack();
+      await site.says('A newer revision exists.');
+      await site.releaseSuccess();
+      assert.equal(await editor.inputValue(), older);
+      assert.equal(await page.evaluate(() => sessionStorage.getItem('editor-pending-save')), replacement);
+    });
+
+    for (const creating of [true, false]) {
+      for (const mode of ['read-only', 'editable', 'later edit']) {
+        await scenario(`a confirmed ${creating ? 'creation' : 'update'} outgrows its fallback (${mode})`, async site => {
+          const { page, editor } = site;
+          if (!creating) await site.createDocument();
+          await editor.fill('old');
+          await site.dropSave();
+          await site.button(creating ? 'Create document' : 'Save changes').click();
+          await site.says('The save could not be confirmed.');
+          await fillStorageTight(site);
+          const text = 'x'.repeat(136);
+          await editor.fill(text);
+          const revision = await page.locator('input[name="save"]').inputValue();
+
+          // The return read sees the new head before the editor gets the save reply.
+          const ack = await site.holdThroughHelp(creating ? 'Retry creating document' : 'Retry save');
+          assert.ok(ack.data.includes(revision));
+          assert.equal((await storedDraft(site)).body, 'old');
+          access.readOnly = mode === 'read-only';
+          const reads = trackReads(page);
+          const read = page.waitForResponse(reply => new URL(reply.url()).pathname === '/__data.json');
+          await page.goBack();
+          const data = await (await read).text();
+          assert.ok(data.includes(revision) && data.includes(text));
+          await editor.waitFor();
+          await tabTo(page, editor);
+          assert.equal(await storedDraft(site), null);
+          if (mode === 'later edit') await editor.fill(text + '!');
+          await site.releaseSuccess();
+          await page.waitForFunction(() => sessionStorage.getItem('editor-pending-save') === null);
+
+          await assertFocused(editor);
+          assert.equal(await editor.isEditable(), !access.readOnly);
+          assert.equal(await editor.inputValue(), mode === 'later edit' ? text + '!' : text);
+          assert.equal(await page.locator('select[name="revision"]').inputValue(), revision);
+          assert.equal((await page.getByRole('alert').textContent()).trim(), '');
+          if (mode === 'later edit') await site.unsaved();
+          else await site.saved();
+          assert.deepEqual(reads, ['/__data.json']);
+          const link = page.getByRole('link', { name: 'Export text' });
+          const id = new URL(await link.getAttribute('href'), origin).searchParams.get('document');
+          assert.ok(id && ack.data.includes(id));
+          assert.equal((await downloadWithKeyboard(page, link, 'document.txt')).trim(), text);
+        });
+      }
+    }
+
+    for (const [storage, expected] of [
+      ['available', finalText], ['full', undefined], ['partly freed', finalText],
+      ['short draft only', older], ['return read pending', finalText]
+    ]) {
+      await scenario(`a late first create updates the empty read-only editor (${storage})`, async site => {
+        const { page, editor } = site;
+        const retry = storage === 'partly freed' || storage === 'short draft only';
+        if (storage === 'partly freed') await page.evaluate(() => sessionStorage.setItem('reserve', 'x'.repeat(512)));
+        if (storage === 'full' || storage === 'partly freed') await fillStorageTight(site);
+        if (retry) {
+          await editor.fill(older);
+          await site.dropSave();
+          await site.button('Create document').click();
+          await site.says('The save could not be confirmed.');
+          if (storage === 'partly freed') {
+            assert.equal(await storedDraft(site), null);
+            await page.evaluate(() => sessionStorage.removeItem('reserve'));
+          } else await fillStorageTight(site);
+        }
+        await editor.fill(finalText);
+        const revision = await page.locator('input[name="save"]').inputValue();
+        const put = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        try {
+          access.beforePut = () => {
+            put.resolve();
+            return release.promise;
+          };
+          const reply = page.waitForResponse(response => isSave(new URL(response.url())));
+          await site.button(retry ? 'Retry creating document' : 'Create document').click();
+          await put.promise;
+          assert.equal(await access.countDocuments(), 0);
+          assert.equal((await storedDraft(site))?.body, expected);
+          access.readOnly = true;
+          const reads = trackReads(page);
+          const racing = storage === 'return read pending';
+          if (racing) await holdNextRead(page);
+          const opened = site.throughHelpAndBack();
+          if (racing) await page.waitForFunction(() => window.releaseRead !== undefined);
+          else {
+            await opened;
+            assert.equal(await editor.isEditable(), false);
+            assert.equal(await editor.inputValue(), expected ?? '');
+            await tabTo(page, editor);
+          }
+          release.resolve();
+          const ack = await (await reply).json();
+          assert.equal(ack.type, 'success');
+          await page.waitForFunction(() => sessionStorage.getItem('editor-pending-save') === null);
+          if (racing) await page.evaluate(() => window.releaseRead());
+          await opened;
+          await site.saved();
+          assert.equal(await editor.inputValue(), finalText);
+          assert.equal(await editor.isEditable(), false);
+          assert.equal((await page.getByRole('alert').textContent()).trim(), '');
+          assert.equal(await page.locator('select[name="revision"]').inputValue(), revision);
+          const link = page.getByRole('link', { name: 'Export text' });
+          const id = new URL(await link.getAttribute('href'), origin).searchParams.get('document');
+          assert.ok(id && ack.data.includes(id) && ack.data.includes(revision));
+          assert.deepEqual(reads, ['/__data.json', '/__data.json']);
+          if (!racing) await assertFocused(editor);
+          assert.equal((await downloadWithKeyboard(page, link, 'document.txt')).trim(), finalText);
+        } finally {
+          release.resolve();
+          access.beforePut = undefined;
+        }
+      });
+    }
+
+    await scenario('a late edit does not refresh an empty read-only editor after deletion', async site => {
+      await site.holdSuccess();
+      await access.deleteDocument();
+      access.readOnly = true;
+      const reads = trackReads(site.page);
+      await site.page.goBack();
+      await site.says('You cannot save right now.');
+      await tabTo(site.page, site.editor);
+      await site.releaseSuccess();
+      await site.page.waitForFunction(() => sessionStorage.getItem('editor-pending-save') === null);
+      await assertFocused(site.editor);
+      assert.equal(await site.editor.inputValue(), older);
+      assert.deepEqual(reads, ['/__data.json']);
+    });
+
+    for (const timing of ['on Help', 'after returning']) {
+      await scenario(`a confirmation ${timing} leaves a different read-only document with identical text alone`, async site => {
+        await site.holdSuccess();
+        const { target } = await storedDraft(site);
+        if (timing === 'on Help') await site.releaseSuccess();
+        await access.deleteDocument();
+        await site.saveElsewhere(older, 'Create document');
+        access.readOnly = true;
+        const reads = trackReads(site.page);
+        await site.page.goBack();
+        await site.ready();
+        await site.saved();
+        const link = site.page.getByRole('link', { name: 'Export text' });
+        const id = new URL(await link.getAttribute('href'), origin).searchParams.get('document');
+        assert.ok(id && id !== target);
+        assert.equal(await site.editor.isEditable(), false);
+        await tabTo(site.page, site.editor);
+        if (timing === 'after returning') await site.releaseSuccess();
+        await site.page.waitForFunction(() => sessionStorage.getItem('editor-pending-save') === null);
+        await site.ready();
+        assert.equal(await site.editor.inputValue(), older);
+        await assertFocused(site.editor);
+        assert.deepEqual(reads, ['/__data.json'], 'Only the return from Help should read the document');
+      });
+    }
+
+    for (const [body, timing] of [
+      ['C', 'after return'], ['B', 'after return'], ['C', 'on Help'],
+      ['C', 'during return'], ['C', 'rejected after return'], ['C', 'after another save']
+    ]) {
+      await scenario(`a held acknowledgement refresh (${timing}) leaves the replacement with text ${body} alone`, async site => {
+        const { page, editor } = site;
+        await site.createDocument();
+        await editor.fill('B');
+        const put = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        access.beforePut = () => {
+          put.resolve();
+          return release.promise;
+        };
+        try {
+          const reply = page.waitForResponse(response => isSave(new URL(response.url())));
+          await site.button('Save changes').click();
+          await put.promise;
+          access.readOnly = true;
+          await site.throughHelpAndBack();
+          await site.says('You cannot save right now.');
+          const { target } = await storedDraft(site);
+          await holdNextRead(page, timing === 'rejected after return');
+          access.beforePut = undefined;
+          release.resolve();
+          const ack = await (await reply).json();
+          assert.equal(ack.type, 'success');
+          assert.ok(ack.data.includes(target));
+          await page.waitForFunction(() => !!window.releaseRead);
+          assert.equal(await storedDraft(site), null);
+
+          await page.getByRole('link', { name: 'Help and FAQs' }).click();
+          await editor.waitFor({ state: 'detached' });
+          const pendingOnHelp = await storedDraft(site);
+          access.readOnly = false;
+          await access.deleteDocument();
+          const { id, revision } = await site.saveElsewhere(body, 'Create document');
+          assert.ok(id && id !== target && revision);
+          const finishRead = () => page.evaluate(() => window.releaseRead());
+          if (timing === 'on Help') await finishRead();
+          if (timing === 'during return') access.beforeGet = finishRead;
+          access.readOnly = timing !== 'after another save';
+          const read = page.waitForResponse(reply => new URL(reply.url()).pathname === '/__data.json');
+          await page.goBack();
+          const data = await (await read).text();
+          assert.ok(data.includes(id) && data.includes(revision) && data.includes(JSON.stringify(body)));
+          await editor.waitFor();
+          let expected = body;
+          let head = revision;
+          if (!access.readOnly) {
+            assert.equal(await editor.inputValue(), body);
+            expected = 'D';
+            head = await page.locator('input[name="save"]').inputValue();
+            await editor.fill(expected);
+            await site.button('Save changes').click();
+            await site.saved();
+          }
+          if (timing !== 'on Help' && timing !== 'during return') await finishRead();
+          await site.ready();
+          assert.equal(await editor.inputValue(), expected);
+          assert.equal(pendingOnHelp, null);
+          assert.equal(await storedDraft(site), null);
+          assert.equal(await page.locator('select[name="revision"]').inputValue(), head);
+          assert.equal(await page.locator('form[action^="/?/save"]').getAttribute('action'), '/?/save&document=' + id);
+          assert.deepEqual(await page.locator('a[download]').evaluateAll(links => links.map(a => a.getAttribute('href'))),
+            ['txt', 'md', 'html'].map(format => '/export?format=' + format + '&document=' + id));
+          assert.equal((await page.getByRole('alert').textContent()).trim(), '');
+          await site.saved();
+        } finally {
+          release.resolve();
+          access.beforePut = undefined;
+          access.beforeGet = undefined;
+        }
+      });
+    }
+
+    for (const retries of [0, 2]) {
+      await scenario(`a confirmation with no space for the first pending save after ${retries} failures`, async site => {
+        await site.createDocument();
+        await fillStorageTight(site);
+        await site.editor.fill(older);
+        for (let i = 0; i < retries; i++) {
+          await site.dropSave();
+          await site.button(i ? 'Retry save' : 'Save changes').click();
+          await site.says('The save could not be confirmed.');
+          assert.equal(await storedDraft(site), null);
+        }
+        if (retries) await site.editor.fill(newer);
+        const put = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        access.beforePut = () => {
+          put.resolve();
+          return release.promise;
+        };
+        try {
+          const reply = site.page.waitForResponse(response => isSave(new URL(response.url())));
+          await site.button(retries ? 'Retry save' : 'Save changes').click();
+          await put.promise;
+          assert.equal(await storedDraft(site), null);
+          access.readOnly = true;
+          await site.throughHelpAndBack();
+          await site.saved();
+          assert.equal(await site.editor.inputValue(), 'First version');
+          await tabTo(site.page, site.editor);
+          release.resolve();
+          assert.equal((await (await reply).json()).type, 'success');
+          const expected = retries ? newer : older;
+          await site.page.waitForFunction(text => document.querySelector('textarea')?.value === text, expected);
+          await site.saved();
+          assert.equal(await site.editor.inputValue(), expected);
+          assert.equal(await site.editor.isEditable(), false);
+          await assertFocused(site.editor);
+        } finally {
+          release.resolve();
+          access.beforePut = undefined;
+        }
+      });
+    }
+
+    // A reached the server, but the tab still has its unconfirmed draft.
+    async function holdAfterLostReply(site, blocked = false) {
+      const retry = blocked ? newer : 'B'.repeat(100);
+      if (blocked) await retryWithFullStorage(site, 'dropReply');
+      else {
+        await interruptSave(site, 'dropReply');
+        // Reserve room for the seen marker (and 'C' in C fits) while keeping the 100-char retry over quota.
+        await site.page.evaluate(() => sessionStorage.setItem('reserve-seen', 'r'.repeat(24)));
+        await fillStorageTight(site);
+        await site.page.evaluate(() => sessionStorage.removeItem('reserve-seen'));
+        await site.editor.fill(retry);
+      }
+      await holdRetryThroughHelp(site);
+      await site.saved();
+      assert.equal(await site.editor.inputValue(), older);
+      assert.equal((await storedDraft(site)).body, older);
+      return retry;
+    }
+
+    for (const mode of ['writes blocked', 'quota exhausted', 'C fits']) {
+      await scenario(`a confirmed B after a failed C (${mode})`, async site => {
+        const retry = await holdAfterLostReply(site, mode === 'writes blocked');
+        const text = mode === 'quota exhausted' ? finalText : 'C';
+        await site.editor.fill(text);
+        await site.dropSave();
+        await site.button('Save changes').click();
+        await site.says('The save could not be confirmed.');
+        const fits = mode === 'C fits';
+        assert.equal((await storedDraft(site)).body, fits ? text : older);
+        await releaseHeldSuccess(site);
+        await site.says('The save could not be confirmed.');
+        assert.equal(await site.editor.inputValue(), text);
+        assert.equal(await site.editor.isEditable(), true);
+
+        for (const visit of [site.throughHelpAndBack, () => site.page.reload().then(site.ready)]) {
+          await visit();
+          if (fits) {
+            assert.equal(await site.editor.inputValue(), text);
+            await site.says('A newer revision exists.');
+          } else {
+            assert.equal(await site.editor.inputValue(), retry);
+            await site.saved();
+            assert.equal(await storedDraft(site), null);
+            assert.equal((await site.page.getByRole('alert').textContent()).trim(), '');
+          }
+        }
+      });
+    }
+
+    await scenario('an exhausted tab drops the already-saved fallback without losing typed C', async site => {
+      const retry = 'B'.repeat(100);
+      await interruptSave(site, 'dropReply');
+      await fillExact(site.page);
+      await site.editor.fill(retry);
+      await holdRetryThroughHelp(site);
+      await site.saved();
+      assert.equal(await site.editor.inputValue(), older);
+      assert.equal(await storedDraft(site), null);
+
+      await site.editor.fill(finalText);
+      await site.dropSave();
+      await site.button('Save changes').click();
+      await site.says('The save could not be confirmed.');
+      await releaseHeldSuccess(site);
+      await site.says('The save could not be confirmed.');
+      assert.equal(await site.editor.inputValue(), finalText);
+      assert.equal(await site.editor.isEditable(), true);
+
+      for (const visit of [site.throughHelpAndBack, () => site.page.reload().then(site.ready)]) {
+        await visit();
+        assert.equal(await site.editor.inputValue(), retry);
+        await site.saved();
+        assert.equal(await storedDraft(site), null);
+        assert.equal((await site.page.getByRole('alert').textContent()).trim(), '');
+      }
+    });
+
+    async function failEditWithFullStorage(site, timing) {
+      await holdAfterLostReply(site);
+      const failB = async () => {
+        await site.dropSave();
+        const failed = site.page.waitForEvent('requestfailed', request => isSave(new URL(request.url())));
+        await site.page.evaluate(() => window.releaseSave());
+        await failed;
+        await site.ready();
+      };
+      const fallback = await storedDraft(site);
+      assert.equal(fallback.body, older);
+      await site.editor.fill(finalText);
+      if (timing === 'before C fails') await failB();
+      await site.dropSave();
+      await site.button('Save changes').click();
+      await site.says('The save could not be confirmed.');
+      if (timing === 'after C fails') await failB();
+      assert.deepEqual(await storedDraft(site), fallback);
+      return { failB, fallback };
+    }
+
+    for (const timing of ['before C fails', 'after C fails', 'after C succeeds']) {
+      await scenario(`a full tab reopens confirmed C when B fails ${timing}`, async site => {
+        const { failB } = await failEditWithFullStorage(site, timing);
+        await site.button('Retry save').click();
+        await site.saved();
+        if (timing === 'after C succeeds') await failB();
+        await site.open();
+        const fresh = await site.context.newPage();
+        await fresh.goto(origin);
+        await fresh.waitForLoadState('networkidle');
+        await fresh.getByRole('status').filter({ hasText: /^Saved$/ }).waitFor();
+        assert.equal(await fresh.getByRole('textbox', { name: 'Document Markdown' }).inputValue(), finalText);
+        assert.equal(await site.editor.inputValue(), finalText);
+        await site.saved();
+        assert.equal(await storedDraft(site), null);
+        assert.equal((await site.page.getByRole('alert').textContent()).trim(), '');
+      });
+    }
+
+    await scenario('a newer retry keeps the matching fallback and leaves a replacement draft alone', async site => {
+      const { fallback } = await failEditWithFullStorage(site, 'after C fails');
+      await holdRetryThroughHelp(site);
+      assert.deepEqual(await storedDraft(site), fallback);
+
+      // Even a change to just the text means this is no longer the retry's copy.
+      const replacement = { ...fallback, body: 'Different' };
+      await site.page.evaluate(value => sessionStorage.setItem('editor-pending-save', JSON.stringify(value)), replacement);
+      await releaseHeldSuccess(site);
+      assert.deepEqual(await storedDraft(site), replacement);
+      await site.open();
+      assert.equal(await site.editor.inputValue(), replacement.body);
+    });
+
+    await scenario('a late success after the reopened editor retried the same fallback draft', async site => {
+      await retryWithFullStorage(site);
+      await holdRetryThroughHelp(site);
       await site.says('Your previous save was interrupted.');
       assert.equal(await site.editor.inputValue(), older);
 
@@ -1727,11 +2899,7 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       await site.dropSave();
       await site.button('Retry save').click();
       await site.says('The save could not be confirmed.');
-      const replied = site.page.waitForResponse(reply => isSave(new URL(reply.url())));
-      await site.page.evaluate(() => window.releaseSave());
-      const reply = await replied;
-      assert.equal((await reply.json()).type, 'success');
-      await site.ready();
+      await releaseHeldSuccess(site);
       await site.says('The save could not be confirmed.');
       assert.equal(await site.editor.inputValue(), older);
       await site.open();
@@ -1807,6 +2975,264 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
         if (next) assert.ok(!(await site.page.content()).includes(newer), 'The next member sees no text');
         await site.open();
         assert.equal(await site.editor.inputValue(), next ? '' : newer);
+      });
+    }
+
+    await scenario('a delayed HTTP 409 first save stays recoverable after a competing creation', async site => {
+      const { page, editor } = site;
+      await editor.fill('First A');
+      await page.evaluate(() => {
+        const send = window.fetch;
+        window.fetch = async (...args) => {
+          const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+          if (new URL(url, location.href).search.startsWith('?/save')) {
+            window.fetch = send;
+            await new Promise(resolve => { window.releaseSave = resolve; });
+          }
+          return send(...args);
+        };
+      });
+      await site.button('Create document').click();
+      await page.waitForFunction(() => window.releaseSave !== undefined);
+      await page.getByRole('link', { name: 'Help and FAQs' }).click();
+      await editor.waitFor({ state: 'detached' });
+      await site.saveElsewhere('Replacement B', 'Create document');
+      await page.goBack();
+      await site.ready();
+      assert.equal(await editor.inputValue(), 'Replacement B');
+      await site.saved();
+      await page.evaluate(() => window.releaseSave());
+      await site.says('A newer revision exists.');
+      assert.equal(await editor.inputValue(), 'First A');
+      assert.equal((await storedDraft(site))?.body, 'First A');
+    });
+
+    await scenario('a delayed HTTP 409 first save stays recoverable after editing and undoing a competing creation', async site => {
+      const { page, editor } = site;
+      await editor.fill('First A');
+      await page.evaluate(() => {
+        const send = window.fetch;
+        window.fetch = async (...args) => {
+          const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+          if (new URL(url, location.href).search.startsWith('?/save')) {
+            window.fetch = send;
+            await new Promise(resolve => { window.releaseSave = resolve; });
+          }
+          return send(...args);
+        };
+      });
+      await site.button('Create document').click();
+      await page.waitForFunction(() => window.releaseSave !== undefined);
+      await page.getByRole('link', { name: 'Help and FAQs' }).click();
+      await editor.waitFor({ state: 'detached' });
+      await site.saveElsewhere('Replacement B', 'Create document');
+      await page.goBack();
+      await site.ready();
+      await editor.fill('Edited B');
+      await editor.fill('Replacement B');
+      await page.evaluate(() => window.releaseSave());
+      await site.says('A newer revision exists.');
+      assert.equal(await editor.inputValue(), 'First A');
+      assert.equal((await storedDraft(site))?.body, 'First A');
+      await page.reload();
+      await site.ready();
+      await site.says('A newer revision exists.');
+      assert.equal(await editor.inputValue(), 'First A');
+    });
+
+    await scenario('editing B before a delayed HTTP 409 first save arrives keeps B savable', async site => {
+      const { page, editor } = site;
+      await editor.fill('First A');
+      await page.evaluate(() => {
+        const send = window.fetch;
+        window.fetch = async (...args) => {
+          const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+          if (new URL(url, location.href).search.startsWith('?/save')) {
+            window.fetch = send;
+            await new Promise(resolve => { window.releaseSave = resolve; });
+          }
+          return send(...args);
+        };
+      });
+      await site.button('Create document').click();
+      await page.waitForFunction(() => window.releaseSave !== undefined);
+      await page.getByRole('link', { name: 'Help and FAQs' }).click();
+      await editor.waitFor({ state: 'detached' });
+      await site.saveElsewhere('Replacement B', 'Create document');
+      await page.goBack();
+      await site.ready();
+      await editor.fill('Edited B');
+      const refused = page.waitForResponse(r => isSave(new URL(r.url())));
+      await page.evaluate(() => window.releaseSave());
+      await refused;
+      await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+      assert.equal(await editor.inputValue(), 'Edited B');
+      assert.equal((await page.getByRole('alert').textContent()).trim(), '');
+      await site.button('Save changes').click();
+      await site.saved();
+      assert.equal(await editor.inputValue(), 'Edited B');
+    });
+
+    for (const create of [true, false]) {
+      for (const extra of ['plain', 'edit and undo', 'lose before undo', 'second Help', 'second Help early return', 'second Help deleted', 'second Help deleted new tab', 'second Help deleted new tab tight', 'second Help deleted read-only', 'second Help deleted read-only exact']) {
+        if (extra.startsWith('second Help deleted read-only') && !create) continue;
+        for (const visit of extra.startsWith('second Help') ? ['Help return'] : ['Help return', 'reload']) {
+          await scenario(`a delayed lost acknowledgement after an identical return does not resurface as a false conflict (${create ? 'create' : 'update'}, ${extra}, ${visit})`, async site => {
+            const { page, editor } = site;
+            if (!create) await site.createDocument();
+            await editor.fill(older);
+            await site.holdThroughHelp(create ? 'Create document' : 'Save changes');
+            if (extra !== 'second Help deleted read-only exact') await site.saveElsewhere(older);
+            if (extra === 'second Help deleted new tab tight') await fillExact(page);
+            await page.goBack();
+            await site.ready();
+            await site.saved();
+            if (extra === 'edit and undo' || extra === 'lose before undo') {
+              await editor.focus();
+              await page.keyboard.type('x');
+              if (extra === 'lose before undo') {
+                await page.evaluate(() => window.loseSave());
+                await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+              }
+              await page.keyboard.press('Control+z');
+              assert.equal(await editor.inputValue(), older);
+              await site.saved();
+            } else if (extra.startsWith('second Help')) {
+              await visitHelp(site);
+            }
+            if (extra === 'second Help early return' || extra.startsWith('second Help deleted')) {
+              const deleted = extra.startsWith('second Help deleted');
+              const expected = deleted ? '' : newer;
+              if (deleted) await access.deleteDocument();
+              else await site.saveElsewhere(newer);
+              if (extra.startsWith('second Help deleted new tab')) {
+                const [tab] = await Promise.all([
+                  site.context.waitForEvent('page'),
+                  page.evaluate(() => window.open('/', '_blank'))
+                ]);
+                try {
+                  await tab.waitForLoadState('networkidle');
+                  assert.equal(await tab.getByRole('textbox', { name: 'Document Markdown' }).inputValue(), '');
+                  assert.equal((await tab.getByRole('alert').textContent()).trim(), '');
+                  assert.equal(await tab.evaluate(() => sessionStorage.getItem('editor-pending-save')), null);
+                  await site.releaseSuccess();
+                  await tab.reload();
+                  await tab.waitForLoadState('networkidle');
+                  assert.equal(await tab.getByRole('textbox', { name: 'Document Markdown' }).inputValue(), '');
+                  assert.equal((await tab.getByRole('alert').textContent()).trim(), '');
+                } finally {
+                  await tab.close();
+                }
+                return;
+              }
+              if (extra.startsWith('second Help deleted read-only')) {
+                access.readOnly = true;
+                await page.goBack();
+                await editor.waitFor();
+                await site.ready();
+                await site.releaseSuccess();
+                await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+                assert.equal(await editor.inputValue(), '');
+                assert.equal((await page.getByRole('alert').textContent()).trim(), '');
+                assert.equal(await storedDraft(site), null);
+                return;
+              }
+              await page.goBack();
+              await editor.waitFor();
+              await site.ready();
+              assert.equal(await editor.inputValue(), expected);
+              assert.equal((await page.getByRole('alert').textContent()).trim(), '');
+              assert.equal(await storedDraft(site), null);
+              if (expected) await site.saved();
+              await page.evaluate(() => window.loseSave());
+              await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+              assert.equal(await editor.inputValue(), expected);
+              assert.equal((await page.getByRole('alert').textContent()).trim(), '');
+              assert.equal(await storedDraft(site), null);
+              if (expected) await site.saved();
+              return;
+            }
+            if (extra !== 'lose before undo') await page.evaluate(() => window.loseSave());
+            await page.waitForFunction(() => sessionStorage.getItem('editor-pending-save') === null);
+            await site.saveElsewhere(newer);
+            if (extra === 'second Help') {
+              await page.goBack();
+              await editor.waitFor();
+              await site.ready();
+            } else if (visit === 'Help return') {
+              await site.throughHelpAndBack();
+            } else {
+              await page.reload();
+              await site.ready();
+            }
+            await site.saved();
+            assert.equal(await editor.inputValue(), newer);
+            assert.equal(await storedDraft(site), null);
+          });
+        }
+      }
+    }
+
+    await scenario('a delayed first-create acknowledgement does not obscure a replacement read-only document', async site => {
+      const { page, editor } = site;
+      await editor.fill('First A');
+      await site.holdThroughHelp('Create document');
+      await access.deleteDocument();
+      await site.saveElsewhere('Replacement B', 'Create document');
+      access.readOnly = true;
+      await page.goBack();
+      await site.ready();
+      assert.equal(await editor.inputValue(), 'Replacement B');
+      await site.saved();
+      await site.releaseSuccess();
+      await page.waitForFunction(() => sessionStorage.getItem('editor-pending-save') === null);
+      await site.ready();
+      assert.equal(await editor.inputValue(), 'Replacement B');
+      await site.saved();
+      assert.equal((await page.getByRole('alert').textContent()).trim(), '');
+    });
+
+    for (const visit of ['Help return', 'reload']) {
+      await scenario(`a settled identical first save does not resurface as a false conflict (${visit})`, async site => {
+        const { page, editor } = site;
+        await editor.fill(older);
+        await site.dropReply();
+        await site.button('Create document').click();
+        await site.says('The save could not be confirmed.');
+        await site.saveElsewhere(older);
+        if (visit === 'Help return') await site.throughHelpAndBack();
+        else {
+          await page.reload();
+          await site.ready();
+        }
+        await site.saved();
+        assert.equal(await editor.inputValue(), older);
+        assert.equal(await storedDraft(site), null);
+        await site.saveElsewhere(newer);
+        await page.reload();
+        await site.ready();
+        await site.saved();
+        assert.equal(await editor.inputValue(), newer);
+      });
+    }
+
+    for (const visit of ['Help return', 'reload']) {
+      await scenario(`an interrupted first save with newer typing stays recoverable after an external edit (${visit})`, async site => {
+        const { page, editor } = site;
+        await editor.fill(older);
+        await site.dropReply();
+        await site.button('Create document').click();
+        await site.says('The save could not be confirmed.');
+        await editor.fill(newer);
+        await site.saveElsewhere('Other device');
+        if (visit === 'Help return') await site.throughHelpAndBack();
+        else {
+          await page.reload();
+          await site.ready();
+        }
+        assert.equal(await editor.inputValue(), newer);
+        await site.says('A newer revision exists.');
+        assert.equal((await storedDraft(site))?.body, newer);
       });
     }
 

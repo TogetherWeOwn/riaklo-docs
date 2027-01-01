@@ -98,10 +98,13 @@ async function localSite(origin, key, token, access) {
           const url = new URL(request.url);
           assert.equal(url.origin, storageOrigin);
           if (request.method === 'PUT') {
+            await access.beforePut?.();
             bodies.set(url.pathname, await request.arrayBuffer());
             return new Response(null, { status: 200 });
           }
           assert.equal(request.method, 'GET');
+          await access.beforeGet?.();
+          if (access.failGet) return new Response(null, { status: 503 });
           return new Response(bodies.get(url.pathname), { status: bodies.has(url.pathname) ? 200 : 404 });
         }
       }
@@ -127,6 +130,15 @@ async function localSite(origin, key, token, access) {
     }
     access.deleteDocument = () => db.prepare('DELETE FROM documents').run();
     access.countDocuments = () => db.prepare('SELECT COUNT(*) AS count FROM documents').first('count');
+    access.snapshotDocument = async () => {
+      // The fixture API serves one document per member. Switch between saved heads without changing the session.
+      const { id, owner, revision, saved_at } = await db.prepare('SELECT * FROM documents').first();
+      return () => db.batch([
+        db.prepare('DELETE FROM documents WHERE owner = ?').bind(owner),
+        db.prepare('INSERT INTO documents (id, owner, revision, saved_at) VALUES (?, ?, ?, ?)')
+          .bind(id, owner, revision, saved_at)
+      ]);
+    };
     return worker;
   } catch (error) {
     await worker.dispose();
