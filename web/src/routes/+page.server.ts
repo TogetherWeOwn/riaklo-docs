@@ -15,10 +15,11 @@ function isDraftSnapshot(value: unknown): value is string {
     && (value.length === 36 || /^-\d{13}$/.test(value.slice(36)));
 }
 
-function confirmNativeSave(event: RequestEvent, scope: string | undefined, document: { id: string; revision: string }, snapshot: unknown) {
-  if (!scope || !isDraftSnapshot(snapshot)) redirect(303, '/');
+function confirmNativeSave(event: RequestEvent, scope: string | undefined, document: { id: string; revision: string }, snapshot: unknown, saveId: string) {
+  const validSnapshot = isDraftSnapshot(snapshot) ? snapshot : '';
+  if (!scope || (!validSnapshot && !isUuid(saveId))) redirect(303, '/');
   const receipt = crypto.randomUUID();
-  event.cookies.set(nativeSaveCookie + '-' + receipt, [scope, document.id, document.revision, snapshot].join('.'), {
+  event.cookies.set(nativeSaveCookie + '-' + receipt, [scope, document.id, document.revision, validSnapshot, isUuid(saveId) ? saveId : ''].join('.'), {
     path: '/', httpOnly: true, secure: true, sameSite: 'lax', maxAge: 15 * 60
   });
   const params = new URLSearchParams({ document: document.id, saved: receipt });
@@ -67,12 +68,14 @@ export const load: PageServerLoad = async (event) => {
   const scope = member ? await draftScope(event) : undefined;
   const receipt = event.url.searchParams.get('saved');
   const cookie = isUuid(receipt) ? nativeSaveCookie + '-' + receipt : undefined;
-  const [receiptScope, savedDocumentId, savedRevision, snapshot] = (cookie ? event.cookies.get(cookie) ?? '' : '').split('.');
+  const [receiptScope, savedDocumentId, savedRevision, snapshot, saveId] = (cookie ? event.cookies.get(cookie) ?? '' : '').split('.');
   const confirmedReceipt = cookie && scope && scope === receiptScope;
   if (cookie && confirmedReceipt) {
     event.cookies.delete(cookie, { path: '/' });
-    if (document && savedDocumentId === document.id && isUuid(savedRevision) && isDraftSnapshot(snapshot)) {
-      event.setHeaders({ 'x-native-draft-confirmation': [scope, document.id, snapshot].join('.') });
+    const validSnapshot = isDraftSnapshot(snapshot) ? snapshot : '';
+    const validSaveId = isUuid(saveId) ? saveId : '';
+    if (document && savedDocumentId === document.id && isUuid(savedRevision) && (validSnapshot || validSaveId)) {
+      event.setHeaders({ 'x-native-draft-confirmation': [scope, document.id, validSnapshot, validSaveId].join('.') });
     }
   }
   return {
@@ -173,6 +176,7 @@ export const actions: Actions = {
     const sent = [...new Set([...form.getAll('sent'), id])].filter(Boolean);
     const switched = !!member && await openedByOther(member.subject, account);
     const draft = {
+      native: form.get('confirmation') === 'native' ? id : undefined,
       body, revision, target, sent, requestId: event.locals.requestId, retrySave: false, unavailable: false,
       // The page may keep the text in this tab only for the account that typed it.
       scope: member && account && !switched ? await draftScope(event) : undefined,
@@ -218,7 +222,7 @@ export const actions: Actions = {
       // A dropped reply can leave the exact submitted text at the head, and browsers repeat some requests on their own.
       if (current?.body === body) {
         if (inline) return { savedHead: { id: current.id, revision: current.revision } };
-        confirmNativeSave(event, draft.scope, current, form.get('draft-snapshot'));
+        confirmNativeSave(event, draft.scope, current, form.get('draft-snapshot'), id);
       }
       const head = current?.revision ?? '';
       if (!head && (revision || target)) return unavailable();
@@ -240,6 +244,6 @@ export const actions: Actions = {
     const stored = await response.json().catch(() => null) as { id?: unknown; revision?: unknown } | null;
     if (!isUuid(stored?.id) || !isUuid(stored?.revision)) return unconfirmed();
     if (inline) return { savedHead: { id: stored.id, revision: stored.revision } };
-    confirmNativeSave(event, draft.scope, { id: stored.id, revision: stored.revision }, form.get('draft-snapshot'));
+    confirmNativeSave(event, draft.scope, { id: stored.id, revision: stored.revision }, form.get('draft-snapshot'), id);
   }
 };

@@ -1,5 +1,6 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import errorPage from './src/error.html';
+import { helpDraftExpiry } from './src/lib/help-draft-expiry';
 import { captureNativeDraft, clearConfirmedNativeDraft } from './src/lib/native-draft-confirmation';
 import { secureResponse } from 'suite-web-shell/edge-security';
 import { cleanSupportUrl } from 'suite-web-shell/support-navigation';
@@ -73,12 +74,17 @@ export default {
     const rewriter = new HTMLRewriter().on('[data-request-id]', {
       element(element) { element.setInnerContent(id); }
     });
-    if (html && url.pathname === '/') {
-      const confirmed = response.ok && confirmedDraft && /^[A-Za-z0-9_-]+\.[a-f0-9-]{36}\.(?:[a-f0-9-]{36}(?:-\d{13})?|unsent-\d{13})$/.test(confirmedDraft);
+    const help = response.ok && ['/support', '/support/export', '/support/report'].includes(url.pathname);
+    // An unavailable editor cannot recover a draft, but the tab can still expire it.
+    const outage = url.pathname === '/' && (!previewEnabled(env, url) || response.status >= 500);
+    if (html && (help || url.pathname === '/')) {
+      const confirmed = response.ok && url.pathname === '/' && confirmedDraft
+        && /^[A-Za-z0-9_-]+\.[a-f0-9-]{36}\.(?:(?:[a-f0-9-]{36}(?:-\d{13})?|unsent-\d{13})(?:\.[a-f0-9-]{36})?|\.[a-f0-9-]{36})$/.test(confirmedDraft);
       rewriter.on('head', {
         element(element) {
           const attribute = confirmed ? ' data-confirmed-draft="' + confirmedDraft + '"' : '';
-          const script = confirmed ? clearConfirmedNativeDraft + captureNativeDraft : captureNativeDraft;
+          const script = (help || outage ? helpDraftExpiry : '')
+            + (url.pathname === '/' ? (confirmed ? clearConfirmedNativeDraft : '') + captureNativeDraft : '');
           element.append('<script nonce="' + nonce + '"' + attribute + '>' + script + '</script>', { html: true });
         }
       });
