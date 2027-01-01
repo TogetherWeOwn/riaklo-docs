@@ -25,7 +25,7 @@ struct Head {
 }
 
 enum SaveKind {
-    Edit,
+    Edit { revision: Uuid },
     Restore,
 }
 
@@ -135,10 +135,15 @@ impl Workspace {
         deadline: i64,
         kind: SaveKind,
     ) -> Result<Response> {
-        let revision = Uuid::new_v4();
+        let revision = match kind {
+            SaveKind::Edit { revision } => revision,
+            SaveKind::Restore => Uuid::new_v4(),
+        };
         let digest = revisions::enabled(env).then(|| format!("{:x}", Sha256::digest(&body)));
         if let Some((head, digest)) = head.as_ref().zip(digest.as_deref()) {
-            if matches!(kind, SaveKind::Edit) && self.unchanged(env, head, digest, &body).await {
+            if matches!(kind, SaveKind::Edit { .. })
+                && self.unchanged(env, head, digest, &body).await
+            {
                 return self.confirm_unchanged(head, deadline).await;
             }
             if let Some(saved) = self.reuse_body(head, revision, digest, deadline).await? {
@@ -234,9 +239,13 @@ async fn route(req: Request, env: &Env) -> Result<Response> {
     if !matches!(
         req.path().as_str(),
         "/document" | "/versions" | "/admission"
-    ) || !enabled(env)
-    {
+    ) {
         return Response::error("Unavailable.", 404);
+    }
+    // A 404 says that the caller has no such document, so an outage needs its own status.
+    // Every document gets it, because nothing has been looked up yet.
+    if !enabled(env) {
+        return Response::error("Unavailable.", 503);
     }
     // This Worker has no public ingress. The web service binding sends the
     // subject after checking the core session and entitlement for every request.
@@ -362,6 +371,14 @@ async fn save_request(
     {
         return Response::error("A newer revision exists.", 409);
     }
+    // The page names each save, so it can recognize one whose reply was lost.
+    // It can send a form again after that save became the head.
+    let revision = req
+        .headers()
+        .get("x-save-id")?
+        .and_then(|id| Uuid::parse_str(&id).ok())
+        .filter(|id| Some(*id) != expected)
+        .unwrap_or_else(Uuid::new_v4);
     let bytes = req.bytes().await?;
     let Ok(source) = std::str::from_utf8(&bytes) else {
         return Response::error("Document must be UTF-8.", 400);
@@ -393,7 +410,7 @@ async fn save_request(
             expected,
             body,
             deadline,
-            SaveKind::Edit,
+            SaveKind::Edit { revision },
         )
         .await
 }

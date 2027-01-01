@@ -181,13 +181,13 @@ test('private API errors preserve the web request ID or generate one', { timeout
   const url = new URL('/document', await worker.url);
   const knownId = 'c0ffee00-c0ff-4000-8000-000000000001';
   const propagated = await worker.fetch(url, { headers: { 'x-request-id': knownId } });
-  assert.equal(propagated.status, 404);
+  assert.equal(propagated.status, 503, 'A switched-off API is an outage, not a missing document');
   checkSecurity(propagated);
   assert.equal(requestId(propagated), knownId);
   assert.match(await propagated.text(), new RegExp(`Request ID ${knownId}`));
 
   const generated = await worker.fetch(url, { headers: { 'x-request-id': 'invalid' } });
-  assert.equal(generated.status, 404);
+  assert.equal(generated.status, 503);
   checkSecurity(generated);
   assert.notEqual(requestId(generated), knownId);
   assert.match(await generated.text(), new RegExp(`Request ID ${requestId(generated)}`));

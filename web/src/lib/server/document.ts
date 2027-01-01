@@ -11,6 +11,7 @@ export interface Document extends Draft {
 }
 
 export interface DocumentWrite extends Draft {
+  id?: string;
   format?: 'md' | 'html';
 }
 
@@ -42,12 +43,14 @@ export async function documentRequest(event: RequestEvent, subject: string, oper
   const revision = remove ?? save?.revision ?? restore?.revision;
   if (restore) headers.set('x-restore-revision', restore.restore);
   if (revision) headers.set('if-match', revision);
+  if (save?.id) headers.set('x-save-id', save.id);
   if (save?.format) headers.set('x-document-import', save.format);
   if (download) headers.set('x-document-export', download);
   const response = await binding.fetch(versions ? 'https://documents.internal/versions' : 'https://documents.internal/document', {
     headers, method: restore ? 'POST' : remove ? 'DELETE' : save ? 'PUT' : 'GET', body: save?.body
   });
-  if (!versions && targets.length && response.status === 404) {
+  // The save action answers a missing document itself, so that it can return the draft.
+  if (!versions && !save && targets.length && response.status === 404) {
     failRequest(event, 403, 'You do not have access to this document.');
   }
   return response;

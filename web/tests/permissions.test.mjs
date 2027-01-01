@@ -5,9 +5,11 @@ import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { EncryptJWT } from 'jose';
 import { convertV4MiniflareOptions, Miniflare, Response } from 'miniflare';
+import { unstable_splitSqlQuery } from 'wrangler';
 
 const origin = 'https://ts-riaklo-docsperm-web.example.workers.dev';
 const readOnlyOrigin = 'https://ts-riaklo-docsreadonly-web.example.workers.dev';
+const outageOrigin = 'https://ts-riaklo-docsoutage-web.example.workers.dev';
 const issuer = 'https://ts-riaklo-docsperm-core.example.workers.dev';
 const storageOrigin = 'https://storage.example.test';
 const cookieName = '__Host-document-session';
@@ -159,6 +161,11 @@ test('document permission matrix on built Workers with D1 and fake body storage'
           const url = new URL(request.url);
           assert.equal(url.origin, storageOrigin);
           storageRequests += 1;
+          // Workers adds cache-control to no-store requests, and Kofra refuses a header the client did not sign.
+          const signed = request.headers.get('authorization')?.match(/SignedHeaders=([^,]+)/)?.[1].split(';') ?? [];
+          if (request.headers.has('cache-control') && !signed.includes('cache-control')) {
+            return new Response(null, { status: 403 });
+          }
           if (request.method === 'PUT') {
             await beforePut?.();
             documents.set(url.pathname, await request.text());
@@ -205,6 +212,14 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     routes: [readOnlyOrigin + '/*'],
     bindings: { ...webConfig.bindings, DOCS_ORIGIN: readOnlyOrigin, DOCS_READ_ONLY: 'true' }
   });
+  options.workers.push({ ...apiConfig, name: 'api-off', bindings: { ...apiConfig.bindings, DOCS_TEST_ENABLED: 'false' } });
+  options.workers.push({
+    ...webConfig,
+    name: 'web-outage',
+    routes: [outageOrigin + '/*'],
+    bindings: { ...webConfig.bindings, DOCS_ORIGIN: outageOrigin },
+    serviceBindings: { ...webConfig.serviceBindings, DOCUMENTS: 'api-off' }
+  });
   const mf = new Miniflare(convertV4MiniflareOptions(options));
 
   async function cookie(subject, token = subject) {
@@ -249,23 +264,20 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     await checkSignInEdge(mf, origin, issuer);
 
     const db = await mf.getD1Database('DOCUMENTS_DB', 'api');
-    const migration = async name => {
-      const sql = await readFile(new URL(`../../workers/api/migrations/${name}`, import.meta.url), 'utf8');
-      const statements = sql.replace(/^--.*$/gm, '').split(/;(?=\s*(?:CREATE|INSERT|UPDATE|DROP|ALTER|$))/i);
-      await db.batch(statements.filter(part => part.trim()).map(part => db.prepare(part)));
+    const migrations = resolve('../workers/api/migrations');
+    const [first, ...rest] = (await readdir(migrations)).filter(name => name.endsWith('.sql')).sort();
+    const migrate = async name => {
+      const statements = unstable_splitSqlQuery(await readFile(resolve(migrations, name), 'utf8'));
+      await db.batch(statements.map(statement => db.prepare(statement)));
     };
     await call('/health', null, 503);
-    await migration('0001_documents.sql');
+    await migrate(first);
     // Simulate a saved document from before document IDs were introduced.
     const id = randomUUID();
     const ownerKey = createHash('sha256').update(issuer).update('\0').update('owner').digest('hex');
     await db.prepare('INSERT INTO documents (owner, revision) VALUES (?, ?)').bind(ownerKey, id).run();
     documents.set(`/fixture/lanes/docsperm/docs/${ownerKey}/${id}`, 'Confidential fixture v1');
-    await migration('0002_document_ids.sql');
-    await migration('0003_data_lifecycle.sql');
-    await migration('0004_revision_compaction.sql');
-    await migration('0005_admissions.sql');
-    await migration('0006_revision_bodies.sql');
+    for (const name of rest) await migrate(name);
     const apiWorker = await mf.getWorker('api');
     const admission = async (subject, method = 'GET') => {
       const response = await apiWorker.fetch('https://documents.internal/admission', {
@@ -318,19 +330,69 @@ test('document permission matrix on built Workers with D1 and fake body storage'
       assert.equal(result.response.headers.get('content-disposition'), `attachment; filename="document.${format}"`);
     }
     await call(save, owner, 409, { ...draft, body: 'stale' });
+    await call(save, owner, 303, draft);
+    const headRevision = await db.prepare('SELECT revision FROM documents WHERE owner = ?').bind(ownerKey).first('revision');
+    const headObject = `/fixture/lanes/docsperm/docs/${ownerKey}/${headRevision}`;
+    documents.delete(headObject);
+    const unread = await call(save, owner, 503, { ...draft, body: 'Retry while the saved text cannot be read' });
+    assert.match(unread.text, /Retry save/);
+    documents.set(headObject, draft.body);
     await call('/?/save', other, 303, { body: 'Other owned document' });
+
+    // Another account can sign in while the owner's page stays open. Nothing on the refused page may store the text there.
+    members.set('newcomer', { apps: ['docs'], export_apps: ['docs'] });
+    const newcomer = await cookie('newcomer');
+    for (const revision of [headRevision, '']) {
+      const refused = await call(save, newcomer, 403, { body: 'Typed by the owner', revision });
+      assert.match(refused.text, /<textarea[^>]* readonly[^>]*>\s*Typed by the owner<\/textarea>/);
+      assert.doesNotMatch(refused.text, /<button[^>]*>(?:Create|Save|Retry|Import|Delete)/);
+      const kept = refused.text.match(/<option value="([^"]*)" selected/)[1];
+      assert.equal(kept, revision);
+      if (kept) await call('/?/save', newcomer, 403, { body: 'Typed by the owner', revision: kept });
+      await call(save, newcomer, 403, { body: 'Typed by the owner', revision: kept });
+    }
+    await call('/export?format=md', newcomer, 404);
+    members.delete('newcomer');
 
     const beforeDenials = storageRequests;
     const absent = randomUUID();
+    // Every editor page names its next save with a random ID.
+    const comparable = text => text.replaceAll(text.match(/name="save" value="([^"]+)"/)?.[1] ?? 'none', 'SAVE_ID');
     for (const [path, form] of [[document], [save, { ...draft, body: 'foreign edit' }], ...downloads.map(path => [path])]) {
       const crossMember = await call(path, other, 403, form);
       const nonexistent = await call(path.replace(id, absent), other, 403, form);
-      assert.equal(crossMember.text, nonexistent.text, 'Foreign and missing IDs must look alike');
+      assert.equal(comparable(crossMember.text), comparable(nonexistent.text), 'Foreign and missing IDs must look alike');
+      if (path === save) {
+        assert.ok(crossMember.text.includes('foreign edit</textarea>'), 'The refused page keeps the draft');
+        assert.match(crossMember.text, /This document is no longer available\. Copy your draft/);
+        assert.ok(!crossMember.text.includes('Other owned document'));
+      }
       await call(path, null, 401, form);
       await call(path, revoked, 401, form);
       await call(path, unentitled, 403, form);
       await call(path, mismatchedSession, 503, form);
     }
+    // An outage says nothing about a document: the member's own, a foreign and a missing one get one answer.
+    const otherKey = createHash('sha256').update(issuer).update('\0').update('other').digest('hex');
+    const ownId = await db.prepare('SELECT id FROM documents WHERE owner = ?').bind(otherKey).first('id');
+    for (const [path, form] of [[document], [save, { body: 'typed in the outage', revision: absent }], ...downloads.map(path => [path])]) {
+      const [own, foreign, missing] = await Promise.all([ownId, id, randomUUID()].map(async target =>
+        comparable((await call(path.replace(id, target), other, 503, form, outageOrigin)).text).replaceAll(target, 'DOCUMENT_ID')));
+      assert.equal(own, foreign, 'An outage must not single out a foreign document');
+      assert.equal(own, missing, 'An outage must not single out a missing document');
+      if (path === save) {
+        assert.ok(own.includes('typed in the outage</textarea>'), 'The page keeps the draft');
+        assert.match(own, /Retry save/);
+      }
+    }
+    for (const target of [ownId, id, absent]) {
+      const reopened = await call(`/?/save&document=${target}`, other, 303);
+      assert.equal(reopened.response.headers.get('location'), '/', 'The address of a refused save opens the editor');
+    }
+    const offline = new FormData();
+    offline.set('revision', '');
+    offline.set('file', new Blob(['Imported in the outage']), 'outage.md');
+    await call('/?/import', other, 503, offline, outageOrigin);
     billingDown = true;
     await call(download, owner, 503);
     billingDown = false;
@@ -362,10 +424,10 @@ test('document permission matrix on built Workers with D1 and fake body storage'
       const current = await call(document, owner, 200);
       return current.text.match(/name="revision" value="([^"]+)"/)[1];
     };
-    const upload = (name, body, expected) => {
+    const upload = (name, body, expected, field = 'file') => {
       const form = new FormData();
       form.set('revision', expected);
-      form.set('file', new Blob([body]), name);
+      form.set(field, new Blob([body]), name);
       return form;
     };
     const importPath = `/?/import&document=${id}`;
@@ -517,12 +579,13 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     await staleSave.body?.cancel();
     assert.equal(storageRequests, beforeStaleSave, 'A stale reservation never reaches object storage');
     assert.deepEqual(await savedHead(), versionsHead);
-    const saveVia = (worker, ifMatch, text) => worker.fetch('https://documents.internal/document', {
+    const saveVia = (worker, ifMatch, text, save = '') => worker.fetch('https://documents.internal/document', {
       method: 'PUT',
       headers: {
         'x-document-subject': 'owner',
         'x-write-checked-at': String(Math.floor(Date.now() / 1000)),
-        'if-match': ifMatch
+        'if-match': ifMatch,
+        'x-save-id': save
       },
       body: text
     });
@@ -624,6 +687,132 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     await verifyEmpty();
 
 
+    // A page names each save, so it knows its own save by ID and not by text.
+    const ids = Array.from({ length: 6 }, () => randomUUID());
+    const submit = (status, body, revision, save, ...sent) => call('/?/save', member, status,
+      [['body', body], ['revision', revision], ['save', save], ...sent.map(name => ['sent', name])]);
+    const savedText = async () => documents.get(prefix + (await savedHead()).revision);
+    await submit(303, 'One', '', ids[0]);
+    await submit(303, 'Two', ids[0], ids[1]);
+    await submit(303, 'Two', ids[0], ids[1]);
+    assert.equal((await savedHead()).revision, ids[1]);
+    assert.equal(countObjects(), 2, 'A repeated form stores nothing');
+    await submit(303, 'Two, three', ids[0], ids[2], ids[1]);
+    assert.equal(await savedText(), 'Two, three', 'A save whose reply was lost can be continued');
+    await submit(303, 'Two, three, four', ids[0], ids[2], ids[1]);
+    assert.equal(await savedText(), 'Two, three, four', 'The same page can be sent again with more text');
+    assert.equal(documents.get(prefix + ids[2]), 'Two, three', 'A stored revision is never rewritten');
+    await submit(303, 'Another device', (await savedHead()).revision, ids[3]);
+    await submit(303, 'Two, three', ids[3], ids[4]);
+    const restoredElsewhere = await submit(409, 'Two, three, five', ids[0], ids[5], ids[1], ids[2]);
+    assert.match(restoredElsewhere.text, /A newer revision exists/);
+    assert.equal((await savedHead()).revision, ids[4], 'The same text saved by another device is not overwritten');
+    await db.prepare("CREATE TRIGGER fixture_abort BEFORE UPDATE ON documents BEGIN SELECT RAISE(ABORT, 'fixture interruption'); END").run();
+    const unconfirmed = await submit(503, 'Six', ids[4], ids[5]);
+    await db.prepare('DROP TRIGGER fixture_abort').run();
+    assert.ok(unconfirmed.text.includes(`name="sent" value="${ids[5]}"`), 'The retry page lists the save it could not confirm');
+    assert.match((await submit(503, 'Six', ids[4], ids[5])).text, /Retry save/, 'A used ID can be retried and is not a conflict');
+    const superseded = randomUUID();
+    let latest = 'Two, three';
+    for (const [text, save, expected] of [
+      ['Seven', superseded, 200], ['Eight', randomUUID(), 200], ['Nine', randomUUID(), 200],
+      ['Ten', superseded, 409], ['Seven', superseded, 409], ['Eight', superseded, 409], ['Nine', superseded, 200],
+      ['Ten', ids[5], 409], ['Seven', ids[5], 409],
+      ['Eight', randomUUID(), 200], ['Ten', randomUUID(), 200]
+    ]) {
+      const before = await savedHead();
+      const response = await saveVia(bytesApi, before.revision, text, save);
+      assert.equal(response.status, expected, `${text}: a save ID that already has a version stores nothing`);
+      await response.body?.cancel();
+      if (expected === 200) latest = text;
+      else assert.deepEqual(await savedHead(), before, 'A refused save leaves the saved document alone');
+      assert.equal((await call('/export?format=md', member, 200)).text, latest);
+    }
+    const named = await savedHead();
+    assert.ok((await call('/', member, 200)).text.includes('Ten</textarea>'));
+    await call(`/versions?/restore&document=${named.id}`, member, 303, restoreForm(superseded, named.revision));
+    assert.equal((await call('/export?format=md', member, 200)).text, 'Seven', 'A stored version keeps its own text');
+    named.revision = (await savedHead()).revision;
+    await call(`/?/delete&document=${named.id}`, member, 303, { revision: named.revision, confirm: 'yes' });
+    await verifyEmpty();
+
+    // Another tab can sign in to a different account while a page stays open. Its first save names no document yet.
+    members.set('writer', { apps: ['docs'], export_apps: ['docs'] });
+    members.set('housemate', { apps: ['docs'], export_apps: ['docs'] });
+    const housemate = await cookie('housemate');
+    const fieldName = html => html.match(/<textarea[^>]*name="([^"]+)"/)?.[1];
+    const importFieldName = html => html.match(/<input[^>]*id="import-file"[^>]*name="([^"]+)"/)?.[1];
+    const hiddenInputs = html => [...html.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)"/g)].map(match => match.slice(1));
+    const openPage = (await call('/', await cookie('writer'), 200)).text;
+    const secondWriterPage = (await call('/', await cookie('writer'), 200)).text;
+    const housematePage = (await call('/', housemate, 200)).text;
+    const housemateReadOnlyPage = (await call('/', housemate, 200, undefined, readOnlyOrigin)).text;
+    const hidden = hiddenInputs(openPage);
+    const writerAccount = Object.fromEntries(hidden).account;
+    const housemateAccount = Object.fromEntries(hiddenInputs(housematePage)).account;
+    const writerBodyField = fieldName(openPage);
+    const writerImportField = importFieldName(openPage);
+    assert.equal(writerBodyField, `body-${writerAccount}`, 'Editor textarea name carries the signed-in account key');
+    assert.equal(fieldName(secondWriterPage), writerBodyField, 'Same account keeps the same textarea name across sign-ins');
+    assert.equal(fieldName(housematePage), `body-${housemateAccount}`, 'Second account gets its own textarea name');
+    assert.notEqual(fieldName(housematePage), writerBodyField, 'Different accounts must not share a textarea name');
+    assert.equal(fieldName(housemateReadOnlyPage), `body-${housemateAccount}`, 'Read-only editor keeps the account-scoped textarea name');
+    assert.equal(writerImportField, `file-${writerAccount}`, 'Import input name carries the expected suffix');
+    assert.equal(importFieldName(secondWriterPage), writerImportField, 'Import input name stays consistent for the same page key');
+    assert.equal(importFieldName(housematePage), `file-${housemateAccount}`, 'Import input name matches the second page key');
+    assert.notEqual(importFieldName(housematePage), writerImportField, 'Import input names differ across page keys');
+    const draftText = 'Written by the first account';
+    const written = { ...Object.fromEntries(hidden), revision: '', [writerBodyField]: draftText };
+    const refused = await call('/?/save', housemate, 403, written);
+    assert.match(refused.text, /A different account is signed in now\. Copy your draft/);
+    assert.ok(refused.text.includes(draftText), 'The refused page keeps the draft');
+    const imported = upload('notes.md', 'Imported by the first account', '');
+    for (const [name, value] of hidden) imported.set(name, value);
+    await call('/?/import', housemate, 403, imported);
+    const scopedDenied = upload('notes.md', 'Scoped upload', '', writerImportField);
+    for (const [name, value] of hidden) scopedDenied.set(name, value);
+    await call('/?/import', housemate, 403, scopedDenied);
+    await call('/export?format=md', housemate, 404);
+    await call('/?/save', await cookie('writer'), 303, written);
+    assert.equal((await call('/export?format=md', await cookie('writer'), 200)).text, draftText,
+      'The same account can save after it signs in again');
+    const writerReload = (await call('/', await cookie('writer'), 200)).text;
+    const writerRevision = writerReload.match(/<option value="([a-f\d-]+)" selected/)?.[1];
+    assert.ok(writerRevision, 'Writer saved document exposes a revision');
+    await call('/?/save', housemate, 403, { ...Object.fromEntries(hidden), revision: '', body: draftText });
+    await call('/?/save', await cookie('writer'), 303, {
+      ...Object.fromEntries(hidden), save: randomUUID(), revision: writerRevision, [writerBodyField]: '', body: 'Should not override empty scoped text'
+    });
+    assert.equal((await call('/export?format=md', await cookie('writer'), 200)).text, '',
+      'An empty scoped textarea value must not fall through to legacy body');
+    const writerEmptyReload = (await call('/', await cookie('writer'), 200)).text;
+    const writerEmptyRevision = writerEmptyReload.match(/<option value="([a-f\d-]+)" selected/)?.[1];
+    await call('/?/save', await cookie('writer'), 303, {
+      ...Object.fromEntries(hidden), save: randomUUID(), revision: writerEmptyRevision, body: 'Legacy body fallback'
+    });
+    assert.equal((await call('/export?format=md', await cookie('writer'), 200)).text, 'Legacy body fallback',
+      'Legacy pages without the scoped field name still save');
+    const writerImportRev = (await call('/', await cookie('writer'), 200)).text.match(/name="revision" value="([^"]+)"/)?.[1];
+    assert.ok(writerImportRev, 'Import form exposes current revision');
+    const wrongFieldImport = upload('notes.md', 'Wrong field import', writerImportRev, `file-${housemateAccount}`);
+    wrongFieldImport.set('account', writerAccount);
+    await call('/?/import', await cookie('writer'), 400, wrongFieldImport);
+    const emptyScopedImport = new FormData();
+    emptyScopedImport.set('revision', writerImportRev);
+    emptyScopedImport.set('account', writerAccount);
+    emptyScopedImport.set(writerImportField, new File([], ''));
+    emptyScopedImport.set('file', new Blob(['Fallback file']), 'fallback.md');
+    await call('/?/import', await cookie('writer'), 400, emptyScopedImport);
+    const scopedImport = upload('notes.md', 'Scoped import body', writerImportRev, writerImportField);
+    scopedImport.set('account', writerAccount);
+    await call('/?/import', await cookie('writer'), 303, scopedImport);
+    assert.equal((await call('/export?format=md', await cookie('writer'), 200)).text, 'Scoped import body');
+    const legacyImportRev = (await call('/', await cookie('writer'), 200)).text.match(/name="revision" value="([^"]+)"/)?.[1];
+    const legacyImport = upload('legacy.md', 'Legacy import body', legacyImportRev);
+    legacyImport.set('account', writerAccount);
+    await call('/?/import', await cookie('writer'), 303, legacyImport);
+    assert.equal((await call('/export?format=md', await cookie('writer'), 200)).text, 'Legacy import body');
+
     await call('/?/save', member, 303, { body: 'Delete with in-flight save', revision: '' });
     const active = await db.prepare('SELECT id, revision FROM documents WHERE owner = ?').bind(ownerKey).first();
     const started = Promise.withResolvers();
@@ -641,9 +830,22 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     } finally {
       beforePut = undefined;
       finishPut.resolve();
-      await saving;
     }
+    assert.match((await saving).text, /In-flight save<\/textarea>/, 'A save overtaken by the deletion keeps its draft');
     await tick();
+    await verifyEmpty();
+
+    const afterDeletion = await call(`/?/save&document=${named.id}`, member, 403, { body: 'Typed after the deletion', revision: named.revision });
+    assert.match(afterDeletion.text, /Typed after the deletion<\/textarea>/);
+    assert.match((await call('/?/save', member, 403, { body: 'Older page', revision: named.revision })).text, /This document is no longer available/);
+    await verifyEmpty();
+    await call('/?/save', member, 303, { body: 'Typed after the deletion', revision: '' });
+    const again = await savedHead();
+    const replaced = await call(`/?/save&document=${named.id}`, member, 403, { body: 'Typed for the deleted one', revision: named.revision });
+    assert.match(replaced.text, /This document is no longer available/);
+    await call('/?/save', member, 409, { body: 'Typed for the deleted one', revision: '' });
+    assert.equal((await call('/export?format=md', member, 200)).text, 'Typed after the deletion', 'A newer document is not overwritten');
+    await call(`/?/delete&document=${again.id}`, member, 303, { revision: again.revision, confirm: 'yes' });
     await verifyEmpty();
 
     await call('/?/save', member, 303, { body: 'New closure data', revision: '' });
