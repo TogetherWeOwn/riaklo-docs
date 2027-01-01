@@ -1930,6 +1930,39 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       assert.equal((await storedDraft(site))?.body, 'First A');
     });
 
+    await scenario('editing B before a delayed HTTP 409 first save arrives keeps B savable', async site => {
+      const { page, editor } = site;
+      await editor.fill('First A');
+      await page.evaluate(() => {
+        const send = window.fetch;
+        window.fetch = async (...args) => {
+          const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+          if (new URL(url, location.href).search.startsWith('?/save')) {
+            window.fetch = send;
+            await new Promise(resolve => { window.releaseSave = resolve; });
+          }
+          return send(...args);
+        };
+      });
+      await site.button('Create document').click();
+      await page.waitForFunction(() => window.releaseSave !== undefined);
+      await page.getByRole('link', { name: 'Help and FAQs' }).click();
+      await editor.waitFor({ state: 'detached' });
+      await site.saveElsewhere('Replacement B', 'Create document');
+      await page.goBack();
+      await site.ready();
+      await editor.fill('Edited B');
+      const refused = page.waitForResponse(r => isSave(new URL(r.url())));
+      await page.evaluate(() => window.releaseSave());
+      await refused;
+      await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+      assert.equal(await editor.inputValue(), 'Edited B');
+      assert.equal((await page.getByRole('alert').textContent()).trim(), '');
+      await site.button('Save changes').click();
+      await site.saved();
+      assert.equal(await editor.inputValue(), 'Edited B');
+    });
+
     for (const visit of ['Help return', 'reload']) {
       await scenario(`a delayed lost acknowledgement after an identical return does not resurface as a false conflict (${visit})`, async site => {
         const { page, editor } = site;

@@ -128,7 +128,7 @@
     const recovered = readPendingSave(visit.draftScope);
     if (!recovered) return;
     const { pending, raw } = recovered;
-    if (expected && raw !== expected) return;
+    if (expected && (raw !== expected || draft?.data === visit)) return;
     // A retry can outgrow the stored copy. Its save ID still identifies the revision
     // on the return read, but only for the exact copy that retry owns.
     const submission = latestSubmission?.pending === raw && latestSubmission;
