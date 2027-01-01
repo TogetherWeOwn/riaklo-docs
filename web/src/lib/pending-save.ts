@@ -1,5 +1,7 @@
 const key = 'editor-pending-save';
 const lifetime = 15 * 60 * 1000;
+const parse = JSON.parse;
+const isArray = Array.isArray;
 
 /** A save without a confirmation: what it was aimed at, and why it was refused if that is known. */
 export interface SaveAttempt {
@@ -26,7 +28,7 @@ function stored() {
 // Check storage even if the return read is still loading the editor.
 export function canRefresh(id: string) {
   try {
-    return JSON.parse(stored())?.target !== id;
+    return parse(stored())?.target !== id;
   } catch {
     return false;
   }
@@ -51,10 +53,10 @@ export function rememberPendingSave(scope: string | undefined, draft: PendingSav
   let fallback: string | undefined;
   try {
     const previous = stored();
-    const pending = JSON.parse(previous);
+    const pending = parse(previous);
     // Keep the exact entry a confirmation can retire if the draft doesn't fit.
     if (pending === null) fallback = previous;
-    else if (pending.scope === scope && Array.isArray(pending.sent) && draft.sent.includes(pending.sent.at(-1))) {
+    else if (pending.scope === scope && isArray(pending.sent) && draft.sent.includes(pending.sent.at(-1))) {
       fallback = previous;
       // Resubmitting or reopening carries the deadline for the same draft.
       if (!edited && Number.isFinite(pending.expires)) expires = pending.expires;
@@ -74,10 +76,10 @@ export function rememberPendingSave(scope: string | undefined, draft: PendingSav
 export function readPendingSave(scope: string | undefined): { pending: PendingSave; raw: string } | undefined {
   try {
     const raw = stored();
-    const pending = JSON.parse(raw);
+    const pending = parse(raw);
     if (scope && pending?.scope === scope && pending.expires > Date.now()
       && typeof pending.revision === 'string' && typeof pending.body === 'string'
-      && Array.isArray(pending.sent)) {
+      && isArray(pending.sent)) {
       return { pending, raw };
     }
   } catch {

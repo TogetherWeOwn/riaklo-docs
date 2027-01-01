@@ -76,17 +76,19 @@
   }
 
   // Preload separately so an outage cannot replace a working editor with the error page.
-  async function refreshSaved(visit: PageProps['data'], id: string) {
+  async function refreshSaved(visit: PageProps['data'], id: string, save: NonNullable<typeof lateSave>) {
     saveRequestError = undefined;
     confirmedRefresh = visit;
     try {
       // Keep this preload out of the cache for the next ordinary visit.
       const result = await preloadData('/?document=' + id + '&refresh=' + uuid());
       if (!editor || data !== visit) return;
-      if (result.type === 'loaded' && result.data.draftScope === visit.draftScope && result.data.document?.id === id) {
+      const next = result.type === 'loaded' && result.data;
+      if (next && next.draftScope === visit.draftScope && next.document?.id === id) {
         resetAttempt();
         draft = undefined;
-        data = result.data as PageProps['data'];
+        data = next as PageProps['data'];
+        if (leaving) lateSave = { ...save, from: data };
       } else {
         refreshError = (result.type === 'error' && result.error?.requestId) || visit.requestId;
       }
@@ -101,17 +103,19 @@
   // (including a retry after a lost reply), or an empty editor that beat creation.
   $effect(() => {
     if (!lateSave || lateSave.from === data) return;
-    const { id, revision, scope, creating, previous } = lateSave;
-    lateSave = undefined;
+    const save = lateSave;
+    const { id, revision, scope, creating, previous } = save;
+    const doc = savedDocument;
+    lateSave = leaving ? { ...save, from: data } : undefined;
     if (!data.readOnlyMessage || scope !== data.draftScope) return;
-    if (savedDocument && savedDocument.id !== id) return;
-    if (savedDocument && (savedDocument.revision === revision || !previous.includes(savedDocument.revision))) {
+    if (doc && doc.id !== id) return;
+    if (doc && (doc.revision === revision || !previous.includes(doc.revision))) {
       // The return read already has the confirmed save or a subsequent edit.
       resetAttempt();
       draft = undefined;
-    } else if (savedDocument || (creating && !data.document)) {
+    } else if (doc || (creating && !data.document)) {
       // The save is confirmed. Keep the draft visible until the refresh finishes.
-      void refreshSaved(data, id);
+      void refreshSaved(data, id, save);
     }
   });
 
