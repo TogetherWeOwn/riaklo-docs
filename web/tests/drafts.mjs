@@ -463,6 +463,25 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       assert.deepEqual(leftover, { ls: [], ss: null });
     });
 
+    await scenario('identical-body native retry at full quota removes fallback metadata', async site => {
+      const { page, editor } = site;
+      await site.createDocument();
+      await editor.fill(longer);
+      await site.dropReply();
+      await site.button('Save changes').click();
+      await site.says('The save could not be confirmed.');
+      await fillExact(page);
+      await site.submitNative();
+      await site.ready();
+      await site.saved();
+      assert.equal(await editor.inputValue(), longer);
+      const leftover = await page.evaluate(() => ({
+        ls: Object.keys(localStorage).filter(k => k.startsWith('n-')),
+        ss: sessionStorage.getItem('native-save')
+      }));
+      assert.deepEqual(leftover, { ls: [], ss: null });
+    });
+
     for (const action of ['remove', 'replace']) {
       await scenario(`delayed incoming 503 hydration respects ${action}`, async site => {
         const { page } = site;
@@ -866,7 +885,8 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
           const retry = await storedDraft(site);
           assert.ok(retry.expires >= original.expires && retry.expires <= latestExpiry);
           assert.ok(retry.end >= original.end && retry.end <= latestEnd);
-          assert.deepEqual(retry, { ...original, body: longer, expires: retry.expires, end: retry.end });
+          assert.notEqual(retry.snapshotId, original.snapshotId);
+          assert.deepEqual(retry, { ...original, body: longer, expires: retry.expires, end: retry.end, snapshotId: retry.snapshotId });
           await site.throughHelpAndBack();
           assert.deepEqual(await storedDraft(site), retry);
           await site.says('Your previous save was interrupted.');
@@ -880,6 +900,74 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
           await site.ready();
           assert.equal(await site.editor.inputValue(), loss === 'dropReply' ? older : 'First version');
           assert.equal(await storedDraft(site), null);
+        });
+      }
+    }
+
+    for (const [label, saved] of [['Create document', ''], ['Save changes', 'First version']]) {
+      for (const storage of ['available', 'full', 'full before any save']) {
+        await scenario(`${label} supersedes a pre-upgrade draft (storage ${storage})`, async site => {
+          const full = storage !== 'available';
+          if (saved) await site.createDocument();
+          await site.editor.fill(older);
+          if (storage === 'full before any save') {
+            await site.page.getByRole('link', { name: 'Help and FAQs' }).click();
+            await site.editor.waitFor({ state: 'detached' });
+          } else {
+            await site.dropSave();
+            await site.button(label).click();
+            await site.says('The save could not be confirmed.');
+          }
+          await site.page.evaluate(() => {
+            const key = 'editor-pending-save';
+            const draft = JSON.parse(sessionStorage.getItem(key));
+            delete draft.snapshotId;
+            sessionStorage.setItem(key, JSON.stringify(draft));
+          });
+
+          const scripts = '**/_app/**/*.js';
+          await site.page.route(scripts, route => route.abort());
+          await site.open();
+          assert.equal(await site.editor.inputValue(), saved);
+          if (full) {
+            await site.page.evaluate(() => {
+              // Fill the last partial block too, so adding a snapshot ID cannot fit.
+              for (let size = 1024 * 1024; size; size >>= 1) {
+                const block = 'x'.repeat(size);
+                try {
+                  for (let i = 0; i < 16; i++) sessionStorage.setItem('filler-' + size + '-' + i, block);
+                } catch (error) {
+                  if (error.name !== 'QuotaExceededError') throw error;
+                }
+              }
+            });
+          }
+          await site.editor.fill(newer);
+          if (full) {
+            // A request without a confirmation must leave the original copy available for retry.
+            const stored = () => site.page.evaluate(() => sessionStorage.getItem('editor-pending-save'));
+            const original = await stored();
+            await site.page.route(isSave, route => route.fulfill({ status: 204 }), { times: 1 });
+            const [unconfirmed] = await Promise.all([
+              site.page.waitForResponse(response => isSave(new URL(response.url()))),
+              site.editor.evaluate(editor => editor.form.submit())
+            ]);
+            assert.equal(unconfirmed.status(), 204);
+            assert.equal(await stored(), original);
+          }
+          await site.page.unroute(scripts);
+          const [response] = await Promise.all([
+            site.page.waitForResponse(response => response.request().method() === 'POST' && isSave(new URL(response.url()))),
+            site.submitNative()
+          ]);
+          assert.equal(response.status(), 303);
+          assert.ok(new URL(response.headers().location, origin).searchParams.has('saved'));
+          assert.equal(await site.editor.inputValue(), newer);
+          await site.saved();
+          assert.equal(await site.page.evaluate(() => sessionStorage.getItem('editor-pending-save')), null);
+          await site.page.reload();
+          await site.ready();
+          assert.equal(await site.editor.inputValue(), newer);
         });
       }
     }
@@ -1247,6 +1335,245 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
         assert.equal(await site.page.evaluate(() => sessionStorage.getItem('editor-pending-save')), null);
       });
     }
+
+    await scenario('a newer device save arrives before the native confirmation GET', async site => {
+      await site.createDocument();
+      await site.editor.fill(older);
+      await site.dropSave();
+      await site.button('Save changes').click();
+      await site.says('The save could not be confirmed.');
+      await site.editor.evaluate((element, value) => { element.value = value; }, newer);
+      access.beforeRequest = async url => {
+        if (new URL(url, origin).searchParams.has('saved')) {
+          access.beforeRequest = undefined;
+          await site.saveElsewhere('Other device');
+        }
+      };
+      try {
+        await site.submitNative();
+      } finally {
+        access.beforeRequest = undefined;
+      }
+      assert.equal(await site.editor.inputValue(), 'Other device');
+      assert.equal(await site.page.evaluate(() => sessionStorage.getItem('editor-pending-save')), null);
+    });
+
+    await scenario('native confirmed save takes precedence over an older draft', async site => {
+      await site.createDocument();
+      await site.editor.fill(older);
+      await site.dropSave();
+      await site.button('Save changes').click();
+      await site.says('The save could not be confirmed.');
+      await site.editor.evaluate((element, value) => { element.value = value; }, newer);
+      await site.submitNative();
+      assert.equal(await site.editor.inputValue(), newer);
+      await site.page.reload();
+      await site.ready();
+      assert.equal(await site.editor.inputValue(), newer);
+    });
+
+    await scenario('a native save clears the older draft retained after multiple full-storage attempts', async site => {
+      await retryWithFullStorage(site);
+      await site.dropSave();
+      await site.button('Retry save').click();
+      await site.says('The save could not be confirmed.');
+      await site.submitNative();
+      await site.saved();
+      assert.equal(await site.editor.inputValue(), newer);
+      const receiptUrl = site.page.url();
+      assert.ok(new URL(receiptUrl).searchParams.has('saved'));
+      assert.ok(!(await site.context.cookies()).some(cookie => cookie.name.startsWith('__Host-document-native-save-')));
+      await site.editor.fill('A new draft after confirmation');
+      await site.dropSave();
+      await site.button('Save changes').click();
+      await site.says('The save could not be confirmed.');
+      await site.page.goto(receiptUrl);
+      await site.ready();
+      assert.equal(await site.editor.inputValue(), 'A new draft after confirmation');
+    });
+
+    await scenario('a native save from a fresh page replaces an older tab draft', async site => {
+      await site.createDocument();
+      await site.editor.fill(older);
+      await site.dropSave();
+      await site.button('Save changes').click();
+      await site.says('The save could not be confirmed.');
+      const scripts = '**/_app/**/*.js';
+      await site.page.route(scripts, route => route.abort());
+      await site.open();
+      assert.equal(await site.editor.inputValue(), 'First version', 'Page scripts have not restored the draft');
+      await site.editor.fill(newer);
+      await site.page.unroute(scripts);
+      await site.submitNative();
+      await site.saved();
+      assert.equal(await site.editor.inputValue(), newer);
+    });
+
+    await scenario('a native confirmation clears an older draft when editor scripts fail', async site => {
+      await site.createDocument();
+      await site.editor.fill(older);
+      await site.dropSave();
+      await site.button('Save changes').click();
+      await site.says('The save could not be confirmed.');
+      const scripts = '**/_app/**/*.js';
+      await site.page.route(scripts, route => route.abort());
+      await site.editor.evaluate((element, value) => { element.value = value; }, newer);
+      await site.submitNative();
+      assert.equal(await site.page.evaluate(() => sessionStorage.getItem('editor-pending-save')), null);
+      await site.page.unroute(scripts);
+      await site.page.reload();
+      await site.ready();
+      assert.equal(await site.editor.inputValue(), newer);
+    });
+
+    await scenario('a native save preserves a copy-only draft for a deleted document', async site => {
+      await site.createDocument();
+      await site.editor.fill(older);
+      await access.deleteDocument();
+      await site.button('Save changes').click();
+      await site.copyOnly(older);
+      const scripts = '**/_app/**/*.js';
+      await site.page.route(scripts, route => route.abort());
+      await site.open();
+      await site.editor.fill(newer);
+      await site.page.unroute(scripts);
+      await site.submitNative();
+      await site.says('This document is no longer available. Copy your draft to keep your changes.');
+      assert.equal(await site.editor.inputValue(), older);
+      assert.equal(await access.countDocuments(), 1);
+    });
+
+    await scenario('two tabs can read their own native save confirmations', async site => {
+      await site.createDocument();
+      await site.editor.fill(older);
+      await site.dropSave();
+      await site.button('Save changes').click();
+      await site.says('The save could not be confirmed.');
+      const snapshot = await site.page.evaluate(() => sessionStorage.getItem('editor-pending-save'));
+      const other = await site.context.newPage();
+      try {
+        await other.goto(origin);
+        await other.waitForLoadState('networkidle');
+        await other.evaluate(value => sessionStorage.setItem('editor-pending-save', value), snapshot);
+        const confirm = /[?&]saved=/;
+        const proceed = Promise.withResolvers();
+        let held = 0;
+        access.beforeRequest = async url => {
+          if (!confirm.test(url)) return;
+          held++;
+          await proceed.promise;
+        };
+        const otherEditor = other.getByRole('textbox', { name: 'Document Markdown' });
+        await site.editor.evaluate((element, value) => { element.value = value; }, newer);
+        await otherEditor.evaluate((element, value) => { element.value = value; }, newer);
+        const firstReceipt = site.page.waitForRequest(request => confirm.test(request.url()), { timeout: 10_000 });
+        const first = site.submitNative();
+        try {
+          await firstReceipt;
+          const secondReceipt = other.waitForRequest(request => confirm.test(request.url()), { timeout: 10_000 });
+          await other.locator('form[action^="/?/save"]').evaluate(form => form.submit());
+          await secondReceipt;
+        } finally {
+          proceed.resolve();
+        }
+        await Promise.all([first, other.waitForURL(confirm)]);
+        assert.equal(held, 2, 'Both receipt requests overlapped before reaching the Worker');
+        await other.waitForLoadState('networkidle');
+        assert.equal(await site.editor.inputValue(), newer);
+        assert.equal(await otherEditor.inputValue(), newer);
+      } finally {
+        access.beforeRequest = undefined;
+        await other.close();
+      }
+    });
+
+    await scenario('one unused native receipt cannot delete a newer or unrelated draft', async site => {
+      await site.createDocument();
+      await site.editor.fill(older);
+      await site.dropSave();
+      await site.button('Save changes').click();
+      await site.says('The save could not be confirmed.');
+      const original = await site.page.evaluate(() => sessionStorage.getItem('editor-pending-save'));
+      const other = await site.context.newPage();
+      const confirmation = Promise.withResolvers();
+      try {
+        await other.goto(origin);
+        await other.evaluate(value => sessionStorage.setItem('editor-pending-save', value), original);
+        access.beforeRequest = url => {
+          if (!new URL(url, origin).searchParams.has('saved')) return;
+          confirmation.resolve(new URL(url, origin).href);
+          return false;
+        };
+        await site.editor.evaluate((element, value) => { element.value = value; }, newer);
+        await site.page.locator('form[action^="/?/save"]').evaluate(form => form.submit());
+        const receiptUrl = await confirmation.promise;
+        access.beforeRequest = undefined;
+        await site.open();
+        await site.editor.fill('A new draft after the interrupted redirect');
+        await site.dropSave();
+        await site.button('Save changes').click();
+        await site.says('The save could not be confirmed.');
+
+        const arrivals = Promise.withResolvers();
+        let held = 0;
+        access.beforeRequest = url => {
+          if (new URL(url, origin).href !== receiptUrl) return;
+          if (++held === 2) arrivals.resolve();
+          return arrivals.promise;
+        };
+        await Promise.all([site.page.goto(receiptUrl), other.goto(receiptUrl)]);
+        await Promise.all([site.ready(), other.waitForLoadState('networkidle')]);
+        assert.equal(held, 2);
+        assert.equal(await site.editor.inputValue(), 'A new draft after the interrupted redirect');
+        assert.equal(await other.getByRole('textbox', { name: 'Document Markdown' }).inputValue(), newer);
+      } finally {
+        access.beforeRequest = undefined;
+        await other.close();
+      }
+    });
+
+    await scenario('a native save of another document preserves an outstanding first-create draft', async site => {
+      await site.editor.fill(older);
+      await site.dropSave();
+      await site.button('Create document').click();
+      await site.says('The save could not be confirmed.');
+      const original = await site.page.evaluate(() => sessionStorage.getItem('editor-pending-save'));
+      const other = await site.context.newPage();
+      try {
+        await other.goto(origin);
+        await other.waitForLoadState('networkidle');
+        await other.getByRole('textbox', { name: 'Document Markdown' }).fill('Created in the other tab');
+        await other.getByRole('button', { name: 'Create document' }).click();
+        await other.getByRole('status').filter({ hasText: /^Saved$/ }).waitFor();
+      } finally {
+        await other.close();
+      }
+      await site.page.route('**/_app/**/*.js', route => route.abort());
+      await site.open();
+      await site.editor.fill(newer);
+      await site.submitNative();
+      assert.equal(await site.editor.inputValue(), newer);
+      assert.equal(await site.page.evaluate(() => sessionStorage.getItem('editor-pending-save')), original);
+    });
+
+    await scenario('a native retry from a recoverable error still captures its draft receipt', async site => {
+      await site.createDocument();
+      await site.editor.fill(older);
+      await site.dropSave();
+      await site.button('Save changes').click();
+      await site.says('The save could not be confirmed.');
+      await site.page.route('**/_app/**/*.js', route => route.abort());
+      await site.open();
+      await site.editor.fill(newer);
+      access.documentsOff = true;
+      await site.submitNative();
+      await site.says('Save could not be confirmed.');
+      assert.equal(await site.editor.inputValue(), newer);
+      access.documentsOff = false;
+      await site.submitNative();
+      assert.equal(await site.editor.inputValue(), newer);
+      assert.equal(await site.page.evaluate(() => sessionStorage.getItem('editor-pending-save')), null);
+    });
 
     await scenario('a link after a reload settled a lost reply', async site => {
       await site.createDocument();

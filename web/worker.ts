@@ -1,6 +1,7 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import errorPage from './src/error.html';
 import { helpDraftExpiry } from './src/lib/help-draft-expiry';
+import { captureNativeDraft, clearConfirmedNativeDraft } from './src/lib/native-draft-confirmation';
 import { secureResponse } from 'suite-web-shell/edge-security';
 import { cleanSupportUrl } from 'suite-web-shell/support-navigation';
 import { previewEnabled, type WorkerEnv } from './src/lib/server/platform';
@@ -57,6 +58,8 @@ export default {
     response.headers.set('cache-control', 'private, no-store');
     response.headers.set('x-robots-tag', 'noindex, nofollow');
     if (env.GIT_SHA) response.headers.set('x-app-revision', env.GIT_SHA);
+    const confirmedDraft = response.headers.get('x-native-draft-confirmation');
+    response.headers.delete('x-native-draft-confirmation');
     const url = new URL(request.url);
     const html = response.headers.get('content-type')?.toLowerCase().startsWith('text/html');
     const attachment = response.headers.has('content-disposition');
@@ -74,10 +77,15 @@ export default {
     const help = response.ok && ['/support', '/support/export', '/support/report'].includes(url.pathname);
     // An unavailable editor cannot recover a draft, but the tab can still expire it.
     const outage = url.pathname === '/' && (!previewEnabled(env, url) || response.status >= 500);
-    if (html && (help || outage)) {
+    if (html && (help || url.pathname === '/')) {
+      const confirmed = response.ok && url.pathname === '/' && confirmedDraft
+        && /^[A-Za-z0-9_-]+\.[a-f0-9-]{36}\.(?:(?:[a-f0-9-]{36}(?:-\d{13})?|unsent-\d{13})(?:\.[a-f0-9-]{36})?|\.[a-f0-9-]{36})$/.test(confirmedDraft);
       rewriter.on('head', {
         element(element) {
-          element.append('<script nonce="' + nonce + '">' + helpDraftExpiry + '</script>', { html: true });
+          const attribute = confirmed ? ' data-confirmed-draft="' + confirmedDraft + '"' : '';
+          const script = (help || outage ? helpDraftExpiry : '')
+            + (url.pathname === '/' ? (confirmed ? clearConfirmedNativeDraft : '') + captureNativeDraft : '');
+          element.append('<script nonce="' + nonce + '"' + attribute + '>' + script + '</script>', { html: true });
         }
       });
     }

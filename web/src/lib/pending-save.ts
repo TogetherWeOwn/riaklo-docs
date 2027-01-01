@@ -184,14 +184,20 @@ export function forgetPendingSave(expected?: string) {
 export function rememberPendingSave(scope: string | undefined, draft: PendingSave, deadline: Deadline, expected?: string) {
   if (!scope || deadline.remaining() <= 0) return;
   try {
+    const current = stored();
     // A refusal may update only the copy left by its own request.
-    if (expected && stored() !== expected) return;
+    if (expected && current !== expected) return;
     // A delayed write may replace its own fallback, never a different edit.
-    if (deadline.fallback) {
-      const current = stored();
-      if (current !== 'null' && current !== deadline.fallback) return;
-    }
-    const value = str({ ...draft, scope, expires: deadline.expires, end: deadline.end });
+    if (deadline.fallback && current !== 'null' && current !== deadline.fallback) return;
+    let snapshotId: string | undefined;
+    try {
+      const existing = parse(current);
+      if (existing?.scope === scope && existing.expires === deadline.expires
+        && existing.end === deadline.end && typeof existing.snapshotId === 'string') {
+        snapshotId = existing.snapshotId;
+      }
+    } catch {}
+    const value = str({ ...draft, scope, expires: deadline.expires, end: deadline.end, snapshotId: snapshotId ?? crypto.randomUUID() });
     try {
       ss!.setItem(key, value);
       deadline.fallback = '';

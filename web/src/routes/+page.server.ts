@@ -6,6 +6,26 @@ import { failRequest, preview } from '#lib/server/platform.ts';
 import { readOnly, readOnlyMessage } from '#lib/server/release-controls.ts';
 import type { Actions, PageServerLoad, RequestEvent } from './$types';
 
+const nativeSaveCookie = '__Host-document-native-save';
+
+function isDraftSnapshot(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  if (/^unsent-\d{13}$/.test(value)) return true;
+  return isUuid(value.slice(0, 36))
+    && (value.length === 36 || /^-\d{13}$/.test(value.slice(36)));
+}
+
+function confirmNativeSave(event: RequestEvent, scope: string | undefined, document: { id: string; revision: string }, snapshot: unknown, saveId: string) {
+  const validSnapshot = isDraftSnapshot(snapshot) ? snapshot : '';
+  if (!scope || (!validSnapshot && !isUuid(saveId))) redirect(303, '/');
+  const receipt = crypto.randomUUID();
+  event.cookies.set(nativeSaveCookie + '-' + receipt, [scope, document.id, document.revision, validSnapshot, isUuid(saveId) ? saveId : ''].join('.'), {
+    path: '/', httpOnly: true, secure: true, sameSite: 'lax', maxAge: 15 * 60
+  });
+  const params = new URLSearchParams({ document: document.id, saved: receipt });
+  redirect(303, '/?' + params);
+}
+
 export const load: PageServerLoad = async (event) => {
   const { requestId } = event.locals;
   if (!preview(event)) return { enabled: false, requestId };
@@ -45,6 +65,19 @@ export const load: PageServerLoad = async (event) => {
       return null;
     })
     : null;
+  const scope = member ? await draftScope(event) : undefined;
+  const receipt = event.url.searchParams.get('saved');
+  const cookie = isUuid(receipt) ? nativeSaveCookie + '-' + receipt : undefined;
+  const [receiptScope, savedDocumentId, savedRevision, snapshot, saveId] = (cookie ? event.cookies.get(cookie) ?? '' : '').split('.');
+  const confirmedReceipt = cookie && scope && scope === receiptScope;
+  if (cookie && confirmedReceipt) {
+    event.cookies.delete(cookie, { path: '/' });
+    const validSnapshot = isDraftSnapshot(snapshot) ? snapshot : '';
+    const validSaveId = isUuid(saveId) ? saveId : '';
+    if (document && savedDocumentId === document.id && isUuid(savedRevision) && (validSnapshot || validSaveId)) {
+      event.setHeaders({ 'x-native-draft-confirmation': [scope, document.id, validSnapshot, validSaveId].join('.') });
+    }
+  }
   return {
     requestId,
     readOnlyMessage: frozen ? readOnlyMessage : undefined,
@@ -55,7 +88,7 @@ export const load: PageServerLoad = async (event) => {
     canDelete: canEdit && event.locals.env.DATA_LIFECYCLE_ENABLED === 'true',
     deletion: member ? event.url.searchParams.get('deletion') : null,
     canEdit,
-    draftScope: member ? await draftScope(event) : undefined,
+    draftScope: scope,
     account: member ? await accountKey(member.subject) : undefined,
     canExport: member?.canExport ?? false,
     document
@@ -189,7 +222,7 @@ export const actions: Actions = {
       // A dropped reply can leave the exact submitted text at the head, and browsers repeat some requests on their own.
       if (current?.body === body) {
         if (inline) return { savedHead: { id: current.id, revision: current.revision } };
-        redirect(303, '/');
+        confirmNativeSave(event, draft.scope, current, form.get('draft-snapshot'), id);
       }
       const head = current?.revision ?? '';
       if (!head && (revision || target)) return unavailable();
@@ -208,15 +241,9 @@ export const actions: Actions = {
       return fail(status, { ...draft, message: 'Reopen the saved document and submit UTF-8 text up to 1 MB.' });
     }
     if (!response || status !== 200) return unconfirmed();
-    if (inline) {
-      try {
-        const { id, revision } = await response.json() as { id?: unknown; revision?: unknown };
-        if (isUuid(id) && isUuid(revision)) return { savedHead: { id, revision } };
-      } catch {
-        // The write may have succeeded even if its acknowledgement could not be read.
-      }
-      return unconfirmed();
-    }
-    redirect(303, '/');
+    const stored = await response.json().catch(() => null) as { id?: unknown; revision?: unknown } | null;
+    if (!isUuid(stored?.id) || !isUuid(stored?.revision)) return unconfirmed();
+    if (inline) return { savedHead: { id: stored.id, revision: stored.revision } };
+    confirmNativeSave(event, draft.scope, { id: stored.id, revision: stored.revision }, form.get('draft-snapshot'), id);
   }
 };
