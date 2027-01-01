@@ -143,7 +143,7 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
         await site.open();
         await exercise(site);
       } finally {
-        for (const limit of ['readOnly', 'documentsOff', 'siteOff', 'closing']) access[limit] = false;
+        for (const limit of ['readOnly', 'documentsOff', 'siteOff', 'closing', 'failGet']) access[limit] = false;
         await context.close();
       }
     });
@@ -502,10 +502,10 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
     }
 
     // Keep the write behind the return reads, then deliver the real action response.
-    async function holdAcrossVisits(site, creating, exercise) {
+    async function holdAcrossVisits(site, creating, exercise, { unchanged = false } = {}) {
       const { page, editor } = site;
       if (!creating) await site.createDocument();
-      await editor.fill(older);
+      if (!unchanged) await editor.fill(older);
       const put = Promise.withResolvers();
       const release = Promise.withResolvers();
       access.beforePut = () => {
@@ -517,7 +517,8 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
         await put.promise;
         const original = await storedDraft(site);
         await site.throughHelpAndBack();
-        await site.says('Your previous save was interrupted.');
+        if (unchanged) await site.saved();
+        else await site.says('Your previous save was interrupted.');
         assert.equal(await editor.isEditable(), true);
         await page.clock.setFixedTime(original.expires - 1);
         await exercise(original, async () => {
@@ -617,6 +618,91 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       });
     }
 
+    for (const creating of [true, false]) {
+      await scenario(`a late ${creating ? 'create' : 'update'} preserves a newer saved read-only revision during an outage`, async site => {
+        const { page, editor } = site;
+        if (!creating) await site.createDocument();
+        await editor.fill('B');
+        const ack = await site.holdThroughHelp(creating ? 'Create document' : 'Save changes');
+        const pending = await storedDraft(site);
+        const { id, revision } = await site.saveElsewhere('B');
+        assert.ok(ack.data.includes(id) && ack.data.includes(pending.sent.at(-1)));
+        assert.ok(revision && revision !== pending.sent.at(-1));
+        access.readOnly = true;
+        await page.goBack();
+        await site.saved();
+        const head = page.locator('select[name="revision"]');
+        assert.equal(await head.inputValue(), revision);
+        await tabTo(page, editor);
+        const reads = trackReads(page);
+        access.failGet = true;
+        await site.releaseSuccess();
+        await page.waitForFunction(() => sessionStorage.getItem('editor-pending-save') === null);
+        await site.ready();
+        assert.deepEqual(reads, []);
+        await assertFocused(editor);
+        assert.equal(await editor.isEditable(), false);
+        assert.equal(await editor.inputValue(), 'B');
+        assert.equal(await head.inputValue(), revision);
+        await site.saved();
+        access.failGet = false;
+        access.readOnly = false;
+        await site.saveElsewhere(newer);
+        await site.throughHelpAndBack();
+        assert.equal(await editor.inputValue(), newer);
+        await site.saved();
+      });
+
+      await scenario(`a stale read-only ${creating ? 'create' : 'update'} stays recoverable during a read outage`, site =>
+        holdAcrossVisits(site, creating, async (original, acknowledge) => {
+          access.readOnly = true;
+          await site.throughHelpAndBack();
+          await site.says('You cannot save right now.');
+          await tabTo(site.page, site.editor);
+          access.failGet = true;
+          await acknowledge();
+          await site.says('Could not refresh the saved document.');
+          assert.ok(await site.page.getByRole('alert').locator('code').textContent());
+          assert.equal(await site.page.getByRole('status').filter({ hasText: /^Saved$/ }).count(), 0);
+          await assertFocused(site.editor);
+          assert.equal(await site.editor.inputValue(), older);
+          assert.equal(await storedDraft(site), null);
+          access.failGet = false;
+          await site.page.getByRole('link', { name: 'Reopen saved document' }).click();
+          await site.saved();
+          assert.equal(await site.page.locator('select[name="revision"]').inputValue(), original.sent.at(-1));
+        }));
+    }
+
+    await scenario('a late update refreshes its actual predecessor even with identical text', site =>
+      holdAcrossVisits(site, false, async (original, acknowledge) => {
+        access.readOnly = true;
+        await site.throughHelpAndBack();
+        await tabTo(site.page, site.editor);
+        await acknowledge();
+        await site.page.locator(`select[name="revision"] option[value="${original.sent.at(-1)}"]`).waitFor({ state: 'attached' });
+        await site.saved();
+        await assertFocused(site.editor);
+        assert.equal(await site.page.locator('select[name="revision"]').inputValue(), original.sent.at(-1));
+      }, { unchanged: true }));
+
+    await scenario('a late update leaves a changed read-only draft recoverable', site =>
+      holdAcrossVisits(site, false, async (_, acknowledge) => {
+        await site.editor.fill(newer);
+        const changed = await storedDraft(site);
+        assert.equal(changed.body, newer);
+        access.readOnly = true;
+        await site.throughHelpAndBack();
+        await tabTo(site.page, site.editor);
+        const reads = trackReads(site.page);
+        await acknowledge();
+        await site.says('You cannot save right now.');
+        await assertFocused(site.editor);
+        assert.equal(await site.editor.inputValue(), newer);
+        assert.deepEqual(await storedDraft(site), changed);
+        assert.deepEqual(reads, []);
+      }));
+
     for (const replace of [false, true]) {
       await scenario(`a return read of identical text does not own the held save (new document: ${replace})`, async site => {
         await site.holdSuccess();
@@ -650,11 +736,83 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       }, fail);
     }
 
+    for (const [action, outcome] of [
+      ['Save changes', 'completes'],
+      ['Create document', 'completes'],
+      ['Save changes', 'is lost'],
+      ['Save changes', 'is lost after a newer edit']
+    ]) {
+      await scenario(`confirmed read-only refresh ${outcome} (${action})`, async site => {
+        const { page, editor } = site;
+        if (action === 'Save changes') await site.createDocument();
+        await editor.fill(older);
+        const put = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        access.beforePut = () => {
+          put.resolve();
+          return release.promise;
+        };
+        try {
+          const status = page.locator('form[aria-labelledby="doc"]').getByRole('status');
+          const reply = page.waitForResponse(response => isSave(new URL(response.url())));
+          await site.button(action).click();
+          await put.promise;
+          access.readOnly = true;
+          await site.throughHelpAndBack();
+          await site.says('You cannot save right now.');
+          assert.equal((await status.textContent()).trim(), '');
+
+          await holdNextRead(page, outcome !== 'completes');
+          release.resolve();
+          assert.equal((await (await reply).json()).type, 'success');
+          await page.waitForFunction(() => !!window.releaseRead);
+          assert.equal(await storedDraft(site), null);
+          assert.equal(await editor.isEditable(), false);
+          assert.equal(await editor.inputValue(), older);
+          assert.equal((await status.textContent()).trim(), 'Refreshing saved document…');
+
+          if (outcome === 'is lost after a newer edit') {
+            access.readOnly = false;
+            await site.throughHelpAndBack();
+            await editor.fill(newer);
+            await site.unsaved();
+          }
+          await page.evaluate(() => window.releaseRead());
+          if (outcome === 'is lost') {
+            await editor.waitFor({ state: 'detached' });
+            await site.open();
+          }
+          if (outcome === 'is lost after a newer edit') {
+            await site.ready();
+            assert.equal(await editor.inputValue(), newer);
+            await site.unsaved();
+          } else {
+            await site.saved();
+            assert.equal(await editor.inputValue(), older);
+            assert.equal(await editor.isEditable(), false);
+          }
+          assert.equal((await page.getByRole('alert').textContent()).trim(), '');
+        } finally {
+          release.resolve();
+          access.beforePut = undefined;
+        }
+      });
+    }
+
     const phone = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true };
-    for (const device of ['phone', 'desktop']) {
-      await scenario(`a confirmation read survives losing the retry reply offline (${device})`, async site => {
+    for (const [mode, options, encode] of [
+      ['phone', phone],
+      ['desktop'],
+      ['whitespace', undefined, value => JSON.stringify(value, null, 2)],
+      ['reordered integer keys', undefined, value => '{"10":"extra","2":true,' + JSON.stringify(value).slice(1)]
+    ]) {
+      await scenario(`a confirmation read survives losing the retry reply offline (${mode})`, async site => {
         const { page, context, editor } = site;
         await interruptSave(site, 'dropSave');
+        if (encode) {
+          const raw = encode(await storedDraft(site));
+          await page.evaluate(value => sessionStorage.setItem('editor-pending-save', value), raw);
+        }
         await fillStorage(site);
         await editor.fill(finalText);
         const revision = await page.locator('input[name="save"]').inputValue();
@@ -680,7 +838,7 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
         assert.equal(await storedDraft(site), null);
         assert.equal(atRead, null);
         assert.deepEqual(reads, ['/__data.json', '/']);
-      }, device === 'phone' ? phone : undefined);
+      }, options);
     }
 
     await scenario('a confirmation read preserves replacement text with the same save IDs', async site => {
@@ -695,6 +853,26 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       await site.releaseSuccess();
       assert.deepEqual(await storedDraft(site), replacement);
       assert.equal(await site.editor.inputValue(), replacement.body);
+    });
+
+    await scenario('a confirmation read preserves an independently rewritten draft with the same fields', async site => {
+      const { page, editor } = site;
+      await interruptSave(site, 'dropSave');
+      await page.evaluate(() => sessionStorage.setItem('reserve', 'x'.repeat(512)));
+      await fillStorage(site);
+      await editor.fill(finalText);
+      await site.holdThroughHelp('Retry save');
+
+      const replacement = JSON.stringify(await storedDraft(site), null, 2);
+      await page.evaluate(value => {
+        sessionStorage.removeItem('reserve');
+        sessionStorage.setItem('editor-pending-save', value);
+      }, replacement);
+      await page.goBack();
+      await site.says('A newer revision exists.');
+      await site.releaseSuccess();
+      assert.equal(await editor.inputValue(), older);
+      assert.equal(await page.evaluate(() => sessionStorage.getItem('editor-pending-save')), replacement);
     });
 
     for (const creating of [true, false]) {

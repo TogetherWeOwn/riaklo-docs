@@ -104,6 +104,7 @@ async function localSite(origin, key, token, access) {
           }
           assert.equal(request.method, 'GET');
           await access.beforeGet?.();
+          if (access.failGet) return new Response(null, { status: 503 });
           return new Response(bodies.get(url.pathname), { status: bodies.has(url.pathname) ? 200 : 404 });
         }
       }

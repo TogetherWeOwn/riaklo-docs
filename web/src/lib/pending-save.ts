@@ -53,13 +53,14 @@ export function rememberPendingSave(scope: string | undefined, draft: PendingSav
   }
 }
 
-export function readPendingSave(scope: string | undefined): PendingSave | undefined {
+export function readPendingSave(scope: string | undefined): { pending: PendingSave; raw: string } | undefined {
   try {
-    const value = JSON.parse(stored());
-    if (scope && value?.scope === scope && value.expires > Date.now()
-      && typeof value.revision === 'string' && typeof value.body === 'string'
-      && Array.isArray(value.sent)) {
-      return value;
+    const raw = stored();
+    const pending = JSON.parse(raw);
+    if (scope && pending?.scope === scope && pending.expires > Date.now()
+      && typeof pending.revision === 'string' && typeof pending.body === 'string'
+      && Array.isArray(pending.sent)) {
+      return { pending, raw };
     }
   } catch {
     // Fall through and discard an unreadable draft.

@@ -32,7 +32,7 @@ test('a full tab restores the previous attempt until the matching retry is confi
   assert.equal(rememberPendingSave('member', { ...retry, sent: ['different'] }), undefined);
   const pending = rememberPendingSave('member', retry);
   assert.equal(pending, previous);
-  assert.equal(readPendingSave('member').body, draft.body);
+  assert.equal(readPendingSave('member').pending.body, draft.body);
   assert.equal(forgetPendingSave(pending), true);
   assert.equal(readPendingSave('member'), undefined);
 });
@@ -41,7 +41,7 @@ test('a late confirmation cannot discard replacement text with the same save IDs
   const pending = rememberPendingSave('member', draft);
   rememberPendingSave('member', { ...draft, body: 'Replacement' });
   assert.equal(forgetPendingSave(pending), undefined);
-  assert.equal(readPendingSave('member').body, 'Replacement');
+  assert.equal(readPendingSave('member').pending.body, 'Replacement');
 });
 
 test('identical text on another revision is not the submitted copy', t => {
@@ -49,17 +49,34 @@ test('identical text on another revision is not the submitted copy', t => {
   const pending = rememberPendingSave('member', draft);
   rememberPendingSave('member', { ...draft, revision: 'another' });
   assert.equal(forgetPendingSave(pending), undefined);
-  assert.equal(readPendingSave('member').revision, 'another');
+  assert.equal(readPendingSave('member').pending.revision, 'another');
 });
 
-test('reading a draft preserves the exact copy until its original deadline', t => {
+test('reading an unusually formatted draft preserves the exact copy until its original deadline', t => {
   let now = 1000;
   t.mock.method(Date, 'now', () => now);
-  const pending = rememberPendingSave('member', draft);
+  const saved = rememberPendingSave('member', draft);
+  const raw = '{ "10": "extra", "2": true,\n' + saved.slice(1);
+  sessionStorage.setItem('editor-pending-save', raw);
   now += 15 * 60 * 1000 - 1;
-  assert.equal(JSON.stringify(readPendingSave('member')), pending);
+  const recovered = readPendingSave('member');
+  assert.equal(recovered.pending.body, draft.body);
+  assert.equal(recovered.raw, raw);
   now++;
   assert.equal(readPendingSave('member'), undefined);
+  assert.equal(sessionStorage.getItem('editor-pending-save'), null);
+});
+
+test('the exact draft returned by a read can only remove its own stored copy', () => {
+  const value = JSON.parse(rememberPendingSave('member', draft));
+  const raw = JSON.stringify(value, null, 2);
+  sessionStorage.setItem('editor-pending-save', raw);
+  const recovered = readPendingSave('member');
+  const replacement = JSON.stringify(value);
+  sessionStorage.setItem('editor-pending-save', replacement);
+  assert.equal(forgetPendingSave(recovered.raw), undefined);
+  assert.equal(sessionStorage.getItem('editor-pending-save'), replacement);
+  assert.equal(forgetPendingSave(readPendingSave('member').raw), true);
   assert.equal(sessionStorage.getItem('editor-pending-save'), null);
 });
 
@@ -71,7 +88,7 @@ test('a first save that did not fit can only confirm an empty slot', t => {
   write.mock.restore();
   rememberPendingSave('member', retry);
   assert.equal(forgetPendingSave(pending), undefined);
-  assert.equal(readPendingSave('member').body, retry.body);
+  assert.equal(readPendingSave('member').pending.body, retry.body);
 });
 
 test('disabled storage neither blocks saving nor reports a confirmed removal', () => {
