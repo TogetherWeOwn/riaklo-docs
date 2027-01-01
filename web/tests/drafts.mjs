@@ -1576,6 +1576,26 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       });
     }
 
+    for (const visit of ['Help return', 'reload']) {
+      await scenario(`an interrupted first save with newer typing stays recoverable after an external edit (${visit})`, async site => {
+        const { page, editor } = site;
+        await editor.fill(older);
+        await site.dropReply();
+        await site.button('Create document').click();
+        await site.says('The save could not be confirmed.');
+        await editor.fill(newer);
+        await site.saveElsewhere('Other device');
+        if (visit === 'Help return') await site.throughHelpAndBack();
+        else {
+          await page.reload();
+          await site.ready();
+        }
+        assert.equal(await editor.inputValue(), newer);
+        await site.says('A newer revision exists.');
+        assert.equal((await storedDraft(site))?.body, newer);
+      });
+    }
+
     await scenario('a slow reply after more text on the reopened page', async site => {
       await site.createDocument();
       await site.editor.fill(older);

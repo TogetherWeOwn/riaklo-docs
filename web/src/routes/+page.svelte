@@ -132,17 +132,20 @@
     // A retry can outgrow the stored copy. Its save ID still identifies the revision
     // on the return read, but only for the exact copy that retry owns.
     const submission = latestSubmission?.pending === raw && latestSubmission;
-    const document = savedDocument;
-    const exact = submission && document?.revision === submission.id;
-    if (document) {
+    const doc = savedDocument;
+    const rev = doc?.revision ?? '';
+    const { body } = pending;
+    const exact = submission && rev === submission.id;
+    if (doc) {
       // A first save has no document ID yet. Its submitted revision can identify the new document.
-      const matches = pending.target ? pending.target === document.id
-        : exact || pending.sent.includes(document.revision);
-      if (!matches) return;
+      // Keep an unmatched first-save draft with different text visible as a conflict instead of hiding it.
+      const matches = pending.target ? pending.target === doc.id
+        : exact || pending.sent.includes(rev);
+      if (!matches && (pending.target || doc.body === body)) return;
     }
-    if (document && (document.body === pending.body || exact)) {
+    if (doc && (doc.body === body || exact)) {
       // The save is confirmed, as if its reply had arrived. Text typed from here on is an ordinary edit.
-      confirmed = { data, document };
+      confirmed = { data, document: doc };
       // The read can see the stored body while a retry is still in flight.
       // An exact revision retires its fallback even if the reply never arrives.
       if (submission && !exact) {
@@ -151,16 +154,16 @@
       } else forgetPendingSave(raw);
       return;
     }
-    const gone = pending.unavailable || (pending.target && !document);
+    const gone = pending.unavailable || (pending.target && !doc);
     attempt = gone ? { ...pending, unavailable: true } : pending;
     // Early typing stays visible for copying even if the old document is gone.
     // In that case leave the rejected draft in storage for a later visit.
-    if (draft?.data !== data) setDraft(pending.body);
+    if (draft?.data !== data) setDraft(body);
     else if (sent.length && canEdit) remember(draft.body, true);
     // Nothing was sent, so this is only typed text and the page holds it again. While the member cannot edit, the stored
     // draft stays, because that may change soon.
     if (canEdit && !sent.length) return forgetPendingSave(raw);
-    const retry = [pending.revision, ...sent].includes(document?.revision ?? '');
+    const retry = [pending.revision, ...sent].includes(rev);
     saveRequestError = {
       retrySave: retry,
       recovered: true,
