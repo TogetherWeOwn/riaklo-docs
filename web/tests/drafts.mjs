@@ -3010,8 +3010,8 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
     });
 
     for (const create of [true, false]) {
-      for (const extra of ['plain', 'edit and undo', 'second Help']) {
-        for (const visit of extra === 'second Help' ? ['Help return'] : ['Help return', 'reload']) {
+      for (const extra of ['plain', 'edit and undo', 'lose before undo', 'second Help', 'second Help early return']) {
+        for (const visit of extra.startsWith('second Help') ? ['Help return'] : ['Help return', 'reload']) {
           await scenario(`a delayed lost acknowledgement after an identical return does not resurface as a false conflict (${create ? 'create' : 'update'}, ${extra}, ${visit})`, async site => {
             const { page, editor } = site;
             if (!create) await site.createDocument();
@@ -3021,16 +3021,35 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
             await page.goBack();
             await site.ready();
             await site.saved();
-            if (extra === 'edit and undo') {
+            if (extra === 'edit and undo' || extra === 'lose before undo') {
               await editor.focus();
               await page.keyboard.type('x');
+              if (extra === 'lose before undo') {
+                await page.evaluate(() => window.loseSave());
+                await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+              }
               await page.keyboard.press('Control+z');
               assert.equal(await editor.inputValue(), older);
               await site.saved();
-            } else if (extra === 'second Help') {
+            } else if (extra.startsWith('second Help')) {
               await visitHelp(site);
             }
-            await page.evaluate(() => window.loseSave());
+            if (extra === 'second Help early return') {
+              await site.saveElsewhere(newer);
+              await page.goBack();
+              await editor.waitFor();
+              await site.ready();
+              await site.saved();
+              assert.equal(await editor.inputValue(), newer);
+              assert.equal(await storedDraft(site), null);
+              await page.evaluate(() => window.loseSave());
+              await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+              await site.saved();
+              assert.equal(await editor.inputValue(), newer);
+              assert.equal(await storedDraft(site), null);
+              return;
+            }
+            if (extra !== 'lose before undo') await page.evaluate(() => window.loseSave());
             await page.waitForFunction(() => sessionStorage.getItem('editor-pending-save') === null);
             await site.saveElsewhere(newer);
             if (extra === 'second Help') {

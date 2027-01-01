@@ -4,6 +4,7 @@ const lifetime = 15 * 60 * 1000;
 const parse = JSON.parse;
 const str = JSON.stringify;
 const isArray = Array.isArray;
+const isFin = Number.isFinite;
 export const isStr = (v: unknown): v is string => typeof v === 'string';
 export const uuid = () => crypto.randomUUID();
 let expiryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -16,7 +17,7 @@ const listen = (event: string, fn: () => void, options?: boolean | AddEventListe
 
 // A suspended tab may resume before its timeout runs, including on an in-app Help page.
 if (typeof window < 'u') {
-  for (const event of 'pageshow visibilitychange focus resume'.split(' ')) {
+  for (const event of ['pageshow', 'visibilitychange', 'focus', 'resume']) {
     listen(event, () => { editing?.remaining(); checkExpiry?.(); }, true);
   }
   listen('pagehide', () => onHide?.());
@@ -226,7 +227,7 @@ export function rememberPendingSave(scope: string | undefined, draft: PendingSav
       }
       const pending = parse(current);
       if (pending?.scope === scope && isArray(pending.sent) && draft.sent.includes(pending.sent.at(-1))) {
-        if (Number.isFinite(pending.expires)) scheduleExpiry(current, draftDeadline(pending));
+        if (isFin(pending.expires)) scheduleExpiry(current, draftDeadline(pending));
         return current;
       }
     }
@@ -239,7 +240,7 @@ export function readPendingSave(scope: string | undefined): { pending: PendingSa
   try {
     const raw = stored();
     const pending = parse(raw);
-    if (scope && pending?.scope === scope && Number.isFinite(pending.expires)
+    if (scope && pending?.scope === scope && isFin(pending.expires)
       && isStr(pending.revision) && isStr(pending.body)
       && isArray(pending.sent)) {
       const deadline = pending.deadline = draftDeadline(pending);
