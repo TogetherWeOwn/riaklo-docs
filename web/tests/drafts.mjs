@@ -3010,7 +3010,7 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
     });
 
     for (const create of [true, false]) {
-      for (const extra of ['plain', 'edit and undo', 'lose before undo', 'second Help', 'second Help early return']) {
+      for (const extra of ['plain', 'edit and undo', 'lose before undo', 'second Help', 'second Help early return', 'second Help deleted']) {
         for (const visit of extra.startsWith('second Help') ? ['Help return'] : ['Help return', 'reload']) {
           await scenario(`a delayed lost acknowledgement after an identical return does not resurface as a false conflict (${create ? 'create' : 'update'}, ${extra}, ${visit})`, async site => {
             const { page, editor } = site;
@@ -3034,19 +3034,23 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
             } else if (extra.startsWith('second Help')) {
               await visitHelp(site);
             }
-            if (extra === 'second Help early return') {
-              await site.saveElsewhere(newer);
+            if (extra === 'second Help early return' || extra === 'second Help deleted') {
+              const expected = extra === 'second Help deleted' ? '' : newer;
+              if (extra === 'second Help deleted') await access.deleteDocument();
+              else await site.saveElsewhere(newer);
               await page.goBack();
               await editor.waitFor();
               await site.ready();
-              await site.saved();
-              assert.equal(await editor.inputValue(), newer);
+              assert.equal(await editor.inputValue(), expected);
+              assert.equal((await page.getByRole('alert').textContent()).trim(), '');
               assert.equal(await storedDraft(site), null);
+              if (expected) await site.saved();
               await page.evaluate(() => window.loseSave());
               await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
-              await site.saved();
-              assert.equal(await editor.inputValue(), newer);
+              assert.equal(await editor.inputValue(), expected);
+              assert.equal((await page.getByRole('alert').textContent()).trim(), '');
               assert.equal(await storedDraft(site), null);
+              if (expected) await site.saved();
               return;
             }
             if (extra !== 'lose before undo') await page.evaluate(() => window.loseSave());

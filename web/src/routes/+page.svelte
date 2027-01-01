@@ -208,9 +208,9 @@
     const drop = () => forgetPendingSave(raw);
     const { body, target: pt, sent: ps, revision: pr, unavailable: pu } = pending;
     const exact = submission && rev === submission.id;
+    const sameBody = saved?.body === body;
+    if (submission && submission.seen && !exact && !sameBody) return void drop();
     if (saved) {
-      const sameBody = saved.body === body;
-      if (submission && submission.seen && !sameBody && !exact) return void drop();
       // A first save has no document ID yet. Its submitted revision can identify the new document.
       // Keep an unmatched first-save draft with different text visible as a conflict instead of hiding it.
       if (!(pt ? pt === saved.id : exact || ps.includes(rev))) {
