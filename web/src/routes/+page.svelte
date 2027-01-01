@@ -88,7 +88,7 @@
 
   // Retry failed storage writes even on reload.
   function retryWrite() {
-    if (canEdit && deadline?.fallback) {
+    if (canEdit && deadline?.fb) {
       const entry = remember();
       if (saving && latestSubmission && entry) latestSubmission.pending = entry;
     }
@@ -215,9 +215,9 @@
     const { body, target: pt, sent: ps, revision: pr, unavailable: pu } = pending;
     const exact = submission && rev === submission.id;
     const sameBody = bodyOf(saved) === body;
-    const mark = () => {
+    const mark = (persist = true) => {
       (submission as NonNullable<typeof latestSubmission>).seen = true;
-      markSeen(pending.snapshotId);
+      return (persist && markSeen(raw)) || void drop();
     };
     if (((submission && submission.seen) || pending.seen) && !exact && !sameBody) return void drop();
     if (saved) {
@@ -234,9 +234,8 @@
         confirmed = { data: visit, document: saved };
         // The read can see the stored body while a retry is still in flight.
         // An exact revision retires its fallback even if the reply never arrives.
-        if (submission && !exact) {
-          mark();
-          fallback = raw;
+        if (submission) {
+          if (mark(!exact)) fallback = raw;
         } else drop();
         return;
       }

@@ -3010,15 +3010,16 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
     });
 
     for (const create of [true, false]) {
-      for (const extra of ['plain', 'edit and undo', 'lose before undo', 'second Help', 'second Help early return', 'second Help deleted', 'second Help deleted new tab', 'second Help deleted read-only']) {
-        if (extra === 'second Help deleted read-only' && !create) continue;
+      for (const extra of ['plain', 'edit and undo', 'lose before undo', 'second Help', 'second Help early return', 'second Help deleted', 'second Help deleted new tab', 'second Help deleted new tab tight', 'second Help deleted read-only', 'second Help deleted read-only exact']) {
+        if (extra.startsWith('second Help deleted read-only') && !create) continue;
         for (const visit of extra.startsWith('second Help') ? ['Help return'] : ['Help return', 'reload']) {
           await scenario(`a delayed lost acknowledgement after an identical return does not resurface as a false conflict (${create ? 'create' : 'update'}, ${extra}, ${visit})`, async site => {
             const { page, editor } = site;
             if (!create) await site.createDocument();
             await editor.fill(older);
             await site.holdThroughHelp(create ? 'Create document' : 'Save changes');
-            await site.saveElsewhere(older);
+            if (extra !== 'second Help deleted read-only exact') await site.saveElsewhere(older);
+            if (extra === 'second Help deleted new tab tight') await fillExact(page);
             await page.goBack();
             await site.ready();
             await site.saved();
@@ -3040,7 +3041,7 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
               const expected = deleted ? '' : newer;
               if (deleted) await access.deleteDocument();
               else await site.saveElsewhere(newer);
-              if (extra === 'second Help deleted new tab') {
+              if (extra.startsWith('second Help deleted new tab')) {
                 const [tab] = await Promise.all([
                   site.context.waitForEvent('page'),
                   page.evaluate(() => window.open('/', '_blank'))
@@ -3060,7 +3061,7 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
                 }
                 return;
               }
-              if (extra === 'second Help deleted read-only') {
+              if (extra.startsWith('second Help deleted read-only')) {
                 access.readOnly = true;
                 await page.goBack();
                 await editor.waitFor();
