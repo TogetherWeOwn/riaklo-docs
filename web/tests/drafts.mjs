@@ -399,6 +399,170 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       sessionStorage.removeItem('filler0');
       sessionStorage.removeItem('filler1');
     });
+    async function fillExact(page) {
+      await page.evaluate(() => {
+        let i = 0;
+        for (let size = 1024 * 1024; size >= 1; size = Math.floor(size / 2)) {
+          const chunk = 'x'.repeat(size);
+          while (true) {
+            try { sessionStorage.setItem('exact_fill_' + (i++), chunk); } catch { break; }
+          }
+        }
+      });
+    }
+    const freeExactInit = page => page.addInitScript(() => {
+      for (const k of Object.keys(sessionStorage)) {
+        if (k.startsWith('exact_fill_')) sessionStorage.removeItem(k);
+      }
+    });
+
+    for (const withFallback of [true, false]) {
+      await scenario(`exact full quota ${withFallback ? 'with fallback' : 'without fallback across native retries'} keeps latest text`, async site => {
+        const { page, editor } = site;
+        if (withFallback) await interruptSave(site);
+        else await site.createDocument();
+        await fillExact(page);
+        await editor.fill(longer);
+        if (!withFallback) {
+          await site.dropSave();
+          await site.button('Save changes').click();
+          await site.says('The save could not be confirmed.');
+          assert.equal(await storedDraft(site), null);
+        }
+        await freeExactInit(page);
+        access.documentsOff = true;
+        try {
+          for (let i = 0; i < (withFallback ? 1 : 3); i++) {
+            await site.submitNative();
+            await site.ready();
+            await site.says('Save could not be confirmed.');
+          }
+        } finally {
+          access.documentsOff = false;
+        }
+        assert.equal(await editor.inputValue(), longer);
+        assert.equal((await storedDraft(site))?.body, longer);
+        await site.throughHelpAndBack();
+        assert.equal(await editor.inputValue(), longer);
+      });
+    }
+
+    for (const action of ['remove', 'replace']) {
+      await scenario(`delayed incoming 503 hydration respects ${action}`, async site => {
+        const { page } = site;
+        const release = Promise.withResolvers();
+        await interruptSave(site);
+        access.documentsOff = true;
+        try {
+          await page.route('**/_app/**/*.js', async r => { await release.promise; await r.continue(); });
+          await site.editor.evaluate(f => f.form.submit());
+          await page.waitForFunction(() => document.querySelector('p[role=alert]')?.textContent?.includes('Save could not be confirmed'));
+          await page.evaluate(act => {
+            const key = 'editor-pending-save';
+            if (act === 'remove') sessionStorage.removeItem(key);
+            else {
+              const d = JSON.parse(sessionStorage.getItem(key));
+              sessionStorage.setItem(key, JSON.stringify({ ...d, body: 'Replacement', sent: [crypto.randomUUID()] }));
+            }
+          }, action);
+        } finally {
+          release.resolve();
+          access.documentsOff = false;
+        }
+        await site.ready();
+        assert.equal((await storedDraft(site))?.body, action === 'remove' ? undefined : 'Replacement');
+      });
+    }
+
+    for (const via of ['help', 'native503']) {
+      await scenario(`restored unsent draft expires after observed expiry and clock rollback (${via})`, async site => {
+        const { page } = site;
+        await site.createDocument();
+        await page.clock.install();
+        await site.editor.fill(newer);
+        await site.throughHelpAndBack();
+        const now = await page.evaluate(() => Date.now());
+        await page.clock.setSystemTime(now + 16 * 60 * 1000);
+        await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await page.clock.setSystemTime(now);
+        if (via === 'native503') {
+          access.documentsOff = true;
+          try {
+            await site.submitNative();
+            await site.says('Save could not be confirmed.');
+          } finally {
+            access.documentsOff = false;
+          }
+        }
+        await visitHelp(site);
+        assert.equal(await storedDraft(site), null);
+      });
+    }
+
+    await scenario('typing before hydration over an interrupted draft survives hydration', async site => {
+      const { page, editor } = site;
+      const release = Promise.withResolvers();
+      await interruptSave(site);
+      await page.route('**/_app/**/*.js', async r => { await release.promise; await r.continue(); });
+      try {
+        await page.reload({ waitUntil: 'commit' });
+        await editor.fill(newer);
+      } finally {
+        release.resolve();
+      }
+      await site.ready();
+      assert.equal(await editor.inputValue(), newer);
+      assert.equal((await storedDraft(site))?.body, newer);
+    });
+
+    await scenario('submitting a server-rendered form before hydration preserves an interrupted draft', async site => {
+      const { page, editor } = site;
+      const release = Promise.withResolvers();
+      await interruptSave(site);
+      await page.route('**/_app/**/*.js', async r => { await release.promise; await r.continue(); });
+      try {
+        await page.reload({ waitUntil: 'commit' });
+        await editor.waitFor();
+        access.documentsOff = true;
+        const loaded = page.waitForEvent('load');
+        await editor.evaluate(f => f.form.submit());
+        release.resolve();
+        await loaded;
+      } finally {
+        release.resolve();
+        access.documentsOff = false;
+      }
+      await site.ready();
+      assert.equal((await storedDraft(site))?.body, older);
+    });
+
+    await scenario('Create before hydration keeps additional input delivered during a delayed POST', async site => {
+      const { page, editor } = site;
+      const release = Promise.withResolvers();
+      const post = Promise.withResolvers();
+      await page.route('**/_app/**/*.js', async r => { await release.promise; await r.continue(); });
+      try {
+        await page.reload({ waitUntil: 'commit' });
+        await editor.fill(older);
+        access.documentsOff = true;
+        await page.route(isSave, async r => {
+          post.resolve();
+          await new Promise(res => setTimeout(res, 200));
+          await r.continue();
+        }, { times: 1 });
+        const loaded = page.waitForEvent('load');
+        await editor.evaluate(f => f.form.submit());
+        await post.promise;
+        await editor.evaluate(f => { f.value += ' fresh'; f.dispatchEvent(new Event('input', { bubbles: true })); });
+        release.resolve();
+        await loaded;
+      } finally {
+        release.resolve();
+        access.documentsOff = false;
+      }
+      await site.ready();
+      assert.equal(await editor.inputValue(), older + ' fresh');
+    });
     await scenario('typing while editor scripts load survives hydration', async site => {
       await site.createDocument();
       const release = Promise.withResolvers();

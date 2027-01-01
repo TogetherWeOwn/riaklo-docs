@@ -5,9 +5,9 @@
 </script>
 
 <script lang="ts">
-  import { enhance, type SubmitFunction } from '$app/forms';
+  import { applyAction, deserialize } from '$app/forms';
   import { afterNavigate, beforeNavigate, onNavigate } from '$app/navigation';
-  import { nativeSave, captureSubmission, editDeadline, nativeDeadline, draftDeadline, forgetPendingSave, readPendingSave, rememberPendingSave, type SaveAttempt } from '#lib/pending-save.ts';
+  import { nativeSave, captureSubmission, setDeadline, setHide, nativeDeadline, draftDeadline, forgetPendingSave, readPendingSave, rememberPendingSave, type SaveAttempt } from '#lib/pending-save.ts';
   import type { Document } from '#lib/server/document.ts';
   import type { PageProps } from './$types';
 
@@ -27,7 +27,9 @@
   let editor = $state.raw<HTMLTextAreaElement>();
   let inFlight = $state.raw<{ entry: string | undefined }>();
   const saving = $derived(!!inFlight);
-  let saveId = $state.raw<string>(crypto.randomUUID());
+  const uuid = () => crypto.randomUUID();
+  const doc = typeof document !== 'undefined' && document;
+  let saveId = $state.raw<string>((doc && doc.querySelector<HTMLInputElement>('[name=save]')?.value) || uuid());
   // Include the account key so the browser does not restore one account's typed text into another's page.
   function field(name: string) {
     return data.account ? `${name}-${data.account}` : name;
@@ -42,21 +44,25 @@
 
   // The text outlives its stored copy. Only a change to the text starts another lifetime.
   let deadline: ReturnType<typeof draftDeadline> | undefined;
-  function remember(body = draftBody, expected?: string) {
+  function remember(body = draftBody, expected?: string, after?: string) {
     deadline ??= draftDeadline();
-    return rememberPendingSave(form?.scope ?? data.draftScope, { revision, target, sent, unavailable, body }, deadline, expected);
+    return rememberPendingSave(form?.scope ?? data.draftScope, { revision, target, sent, unavailable, body, after }, deadline, expected);
   }
 
   function edit(body: string) {
     if (body === draftBody) return;
     draft = { data, body };
-    deadline = editDeadline();
+    deadline = setDeadline(draftDeadline());
     if (sent.length || nativeSave === saveId) remember(body);
   }
 
   // The server-rendered editor already accepts input while scripts load.
-  const initial = typeof document !== 'undefined' && document.querySelector<HTMLTextAreaElement>('#text');
-  if (initial && initial.name === field('body') && initial.value !== initial.defaultValue) edit(initial.value);
+  const initial = doc && doc.querySelector<HTMLTextAreaElement>('#text');
+  let preHydrated = false;
+  if (initial && initial.name === field('body') && initial.value !== initial.defaultValue) {
+    preHydrated = true;
+    edit(initial.value);
+  }
 
   // Retry failed storage writes even on reload.
   function retryWrite() {
@@ -73,45 +79,57 @@
     else if (canEdit && edited) remember();
   });
 
+  setHide(() => {
+    if (preHydrated && editor && canEdit && edited && !sent.length && !nativeSave && deadline) remember(draftBody, undefined, saveId);
+  });
+
   afterNavigate(() => {
     // These belong to the page before this one. The new page has its own saved document and revision.
-    saveRequestError = undefined;
-    attempt = undefined;
-    if (draft?.data !== data) deadline = undefined;
-    inFlight = undefined;
+    saveRequestError = attempt = inFlight = undefined;
+    const local = draft?.data === data;
+    if (!local) deadline = setDeadline();
     // While the site is off, the page does not know whose draft it is. The draft waits.
     if (!data.enabled) return;
     const pending = readPendingSave(form ? form.scope : data.draftScope);
+    const saved = savedDocument;
+    const ids = sent;
     if (form?.message) {
       if (!form.scope) return;
       const submitted = form.native && nativeDeadline(form.native);
-      if (form.native && !submitted) {
-        deadline = draftDeadline({ expires: 0 });
-        if (pending && pending.target === target) {
+      if (local) return void remember();
+      const sameDoc = pending?.target === target;
+      const sameAttempt = !!pending?.sent.some(id => ids.includes(id));
+      const keepPending = sameDoc && !sameAttempt && (pending.after ? ids.includes(pending.after)
+        : !form.native && !!pending.sent.length && (!saved || form.body === saved.body));
+      if ((form.native && !submitted) || keepPending) {
+        if (sameDoc) {
           draft = { data, body: pending.body };
-          deadline = pending.deadline;
-        }
+          deadline = setDeadline(pending.deadline);
+          if (pending.sent.length) attempt = pending;
+        } else deadline = setDeadline() || draftDeadline({ expires: 0 });
         return;
       }
-      deadline = pending?.sent.some(id => sent.includes(id)) ? pending.deadline : submitted || draftDeadline();
+      deadline = setDeadline(sameAttempt && pending ? pending.deadline : submitted || draftDeadline());
       remember();
       return;
     }
     if (!pending) return;
-    if (savedDocument?.body === pending.body) {
+    if (saved?.body === pending.body) {
       // The save is confirmed, as if its reply had arrived. Text typed from here on is an ordinary edit.
-      confirmed = { data, document: savedDocument };
+      confirmed = { data, document: saved };
       forgetPendingSave();
       return;
     }
-    draft = { data, body: pending.body };
-    deadline = pending.deadline;
     attempt = pending;
+    if (!local) {
+      draft = { data, body: pending.body };
+      deadline = setDeadline(pending.deadline);
+    } else if (pending.sent.length && canEdit) remember();
     // Nothing was sent, so this is only typed text and the page holds it again. While the member cannot edit, the stored
     // draft stays, because that may change soon.
-    if (memberCanEdit && !sent.length && !pending.unavailable) return forgetPendingSave();
-    const gone = pending.unavailable || (pending.target && pending.target !== savedDocument?.id);
-    const retry = [pending.revision, ...sent].includes(savedDocument?.revision ?? '');
+    if (memberCanEdit && !pending.sent.length && !pending.unavailable) return forgetPendingSave();
+    const gone = pending.unavailable || (pending.target && pending.target !== saved?.id);
+    const retry = [pending.revision, ...pending.sent].includes(saved?.revision ?? '');
     const copy = 'Copy your draft to keep your changes.';
     if (gone) attempt = { ...pending, unavailable: true };
     saveRequestError = {
@@ -125,7 +143,7 @@
   });
 
   function discard() {
-    deadline = undefined;
+    deadline = setDeadline();
     forgetPendingSave();
   }
 
@@ -134,10 +152,14 @@
     if (!saveError?.retrySave || saveRequestError?.recovered) discard();
   }
 
-  const save: SubmitFunction = ({ formData, cancel }) => {
-    if (saving || !canEdit) return cancel();
+  async function submitSave(event: SubmitEvent) {
+    event.preventDefault();
+    if (saving || !canEdit) return;
+    const node = event.currentTarget as HTMLFormElement;
+    const formData = new FormData(node);
     const body = String(formData.get(field('body')) ?? '').replaceAll('\r\n', '\n');
     const submittedData = data;
+    preHydrated = false;
     formData.set('confirmation', 'inline');
     attempt = {
       revision: String(formData.get('revision') ?? ''),
@@ -146,57 +168,69 @@
     };
     const submission = ++latestSubmission;
     const pending = { entry: remember(body) };
-    saveId = crypto.randomUUID();
+    saveId = uuid();
     saveRequestError = undefined;
     inFlight = pending;
-    return async ({ result, update }) => {
+    const resultDoc = document;
+    try {
+      const response = await fetch(node.action, {
+        method: 'POST',
+        headers: { accept: 'application/json', 'x-sveltekit-action': 'true' },
+        cache: 'no-store',
+        body: new URLSearchParams(formData as unknown as URLSearchParams)
+      });
+      const text = await response.text();
+      let result: ReturnType<typeof deserialize>;
+      try {
+        result = deserialize(text);
+        if (result.type === 'error' || result.type === 'failure') result.status = response.status;
+      } catch {
+        result = { type: 'error', status: response.status, error: undefined as unknown as App.Error };
+      }
       // Only retire this submission's exact entry, including the sign-in, save IDs and text.
       const head = result.type === 'success' && result.data?.savedHead as Omit<Document, 'body'>;
       if (head && pending.entry && submission === latestSubmission) forgetPendingSave(pending.entry);
       // A later page owns its own editor, including any save in progress.
       if (!editor || data !== submittedData) return;
-      try {
-        if (result.type === 'error') {
-          const requestId = result.error?.requestId;
-          const retry = result.status === undefined ? !requestId : result.status >= 500;
-          saveRequestError = {
-            requestId,
-            retrySave: retry,
-            message: retry ? 'The save could not be confirmed. Retry or reopen.'
-              : result.error?.message ?? 'The save request was rejected.'
-          };
-          return;
-        }
-        if (head) {
-          confirmed = { data, document: { ...head, body } };
-          draft = undefined;
-          attempt = undefined;
-          deadline = undefined;
-        }
-        const focused = document.activeElement;
-        await update({ refreshAll: false, reset: false, navigate: false });
-        if (!editor || data !== submittedData) return;
-        // The answer now says what the save was aimed at and why it was refused.
-        if (result.type === 'failure') {
-          attempt = undefined;
-          remember(draftBody, pending.entry);
-        }
-        if (head && focused instanceof HTMLElement && focused.isConnected
-          && document.activeElement === document.body) focused.focus({ preventScroll: true });
-        // The save button is gone, and copying the text comes next.
-        if (unavailable) editor?.focus({ preventScroll: true });
-      } finally {
-        if (data === submittedData) inFlight = undefined;
+      if (result.type === 'error') {
+        const requestId = result.error?.requestId;
+        const retry = result.status === undefined ? !requestId : result.status >= 500;
+        saveRequestError = {
+          requestId,
+          retrySave: retry,
+          message: retry ? 'The save could not be confirmed. Retry or reopen.'
+            : result.error?.message ?? 'The save request was rejected.'
+        };
+        return;
       }
-    };
-  };
-  function exportHref(format: string) {
-    return '/export?format=' + format + (savedDocument ? '&document=' + savedDocument.id : '');
+      if (head) {
+        confirmed = { data, document: { ...head, body } };
+        draft = attempt = undefined;
+        deadline = setDeadline();
+      }
+      const focused = resultDoc.activeElement;
+      await applyAction(result);
+      if (!editor || data !== submittedData) return;
+      // The answer now says what the save was aimed at and why it was refused.
+      if (result.type === 'failure') {
+        attempt = undefined;
+        remember(draftBody, pending.entry);
+      }
+      const focus = { preventScroll: true };
+      if (head && focused instanceof HTMLElement && focused.isConnected
+        && resultDoc.activeElement === resultDoc.body) focused.focus(focus);
+      // The save button is gone, and copying the text comes next.
+      if (unavailable) editor?.focus(focus);
+    } catch {
+      if (!editor || data !== submittedData) return;
+      saveRequestError = { retrySave: true, message: 'The save could not be confirmed. Retry or reopen.' };
+    } finally {
+      if (data === submittedData) inFlight = undefined;
+    }
   }
-
-  function documentAction(action: string, id?: string) {
-    return '/?/' + action + (id ? '&document=' + id : '');
-  }
+  const docQuery = (id?: string) => (id ? '&document=' + id : '');
+  const exportHref = (format: string) => '/export?format=' + format + docQuery(savedDocument?.id);
+  const documentAction = (action: string, id?: string) => '/?/' + action + docQuery(id);
 </script>
 
 <svelte:head>
@@ -216,7 +250,7 @@
     {/if}
     {#if data.readOnlyMessage}<p>{data.readOnlyMessage}</p>{/if}
     {#if signedIn || form?.message}
-      <form method="POST" action={documentAction('save', target)} aria-labelledby="doc" {@attach node => enhance(node, save).destroy}
+      <form method="POST" action={documentAction('save', target)} aria-labelledby="doc" onsubmit={submitSave}
         onformdata={({ formData }) => deadline && captureSubmission(formData, deadline)}>
         <label for="text">Document Markdown</label>
         <textarea bind:this={editor} id="text" name={field('body')} rows="16" spellcheck="true" readonly={!canEdit || saving}
