@@ -103,6 +103,8 @@ async function localSite(origin, key, token, access, versionHistory) {
             return new Response(null, { status: 200 });
           }
           assert.equal(request.method, 'GET');
+          await access.beforeGet?.();
+          if (access.failGet) return new Response(null, { status: 503 });
           return new Response(bodies.get(url.pathname), { status: bodies.has(url.pathname) ? 200 : 404 });
         }
       }
@@ -128,6 +130,15 @@ async function localSite(origin, key, token, access, versionHistory) {
     }
     access.deleteDocument = () => db.prepare('DELETE FROM documents').run();
     access.countDocuments = () => db.prepare('SELECT COUNT(*) AS count FROM documents').first('count');
+    access.snapshotDocument = async () => {
+      // The fixture API serves one document per member. Switch between saved heads without changing the session.
+      const { id, owner, revision, saved_at } = await db.prepare('SELECT * FROM documents').first();
+      return () => db.batch([
+        db.prepare('DELETE FROM documents WHERE owner = ?').bind(owner),
+        db.prepare('INSERT INTO documents (id, owner, revision, saved_at) VALUES (?, ?, ?, ?)')
+          .bind(id, owner, revision, saved_at)
+      ]);
+    };
     return worker;
   } catch (error) {
     await worker.dispose();
@@ -175,6 +186,10 @@ export async function withEditorSite(exercise, { versionHistory = false } = {}) 
       // Serve native downloads over HTTPS and keep the app's origin and secure-cookie checks in use.
       server.on('request', async (request, outgoing) => {
         try {
+          if (await access.beforeRequest?.(request.url) === false) {
+            outgoing.destroy();
+            return;
+          }
           const limit = Object.keys(limits).find(name => access[name]);
           const site = limit ? limitedOrigin(limit) : origin;
           const headers = { ...request.headers };

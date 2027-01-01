@@ -1,31 +1,63 @@
 <script lang="ts">
-  import { enhance, type SubmitFunction } from '$app/forms';
-  import { navigating } from '$app/state';
-  import { forgetPendingSave, pendingSaveForDocument } from '#lib/pending-save.ts';
+  import { beforeNavigate } from '$app/navigation';
   import type { PageProps } from './$types';
 
+  const key = 'editor-pending-save';
   let { data }: PageProps = $props();
   const back = $derived(`/?document=${data.head.id}`);
   const restore = $derived(`/versions?/restore&document=${data.head.id}`);
 
   let restoring = $state(false);
-  const restoreVersion: SubmitFunction = ({ cancel, formElement, formData }) => {
+  let error = $state('');
+  let leaving = false;
+  beforeNavigate(() => { leaving = true; });
+  async function submitRestore(event: SubmitEvent) {
+    event.preventDefault();
+    if (restoring) return;
+    const form = event.currentTarget as HTMLFormElement;
+    const formData = new FormData(form);
     formData.set('confirmation', 'enhanced');
-    if (restoring) return cancel();
     restoring = true;
+    error = '';
+    leaving = false;
     const head = data.head;
     const destination = back;
-    const pending = pendingSaveForDocument(data.draftScope, head.id);
-    return async ({ result, update }) => {
-      try {
-        if (result.type === 'redirect' && result.location === destination && pending) forgetPendingSave(pending);
-        if (!formElement.isConnected || data.head !== head || navigating.to) return;
-        await update();
-      } finally {
-        restoring = false;
+    let pending: string | undefined;
+    try {
+      const value = sessionStorage.getItem(key) ?? 'null';
+      const draft = JSON.parse(value);
+      if (data.draftScope && draft?.scope === data.draftScope && draft.target === head.id) pending = value;
+    } catch {
+      // Restore can proceed when tab storage is unavailable.
+    }
+    try {
+      const response = await fetch(form.action, {
+        method: 'POST',
+        headers: { accept: 'application/json', 'x-sveltekit-action': 'true' },
+        cache: 'no-store',
+        body: new URLSearchParams(formData as unknown as URLSearchParams)
+      });
+      const result = JSON.parse(await response.text());
+      if (result.type === 'redirect' && result.location === destination && pending) {
+        try {
+          if (sessionStorage.getItem(key) === pending) {
+            sessionStorage.removeItem(key);
+            sessionStorage.removeItem('s');
+          }
+        } catch {
+          // Browsers can disable storage.
+        }
       }
-    };
-  };
+      if (!form.isConnected || data.head !== head || leaving) return;
+      if (result.type === 'redirect') location.assign(result.location);
+      else error = result.error?.message || 'The request could not be completed.';
+    } catch {
+      if (!form.isConnected || data.head !== head || leaving) return;
+      error = 'The request could not be completed.';
+    } finally {
+      restoring = false;
+    }
+  }
 </script>
 
 <svelte:head><title>Version history · {data.appName}</title></svelte:head>
@@ -35,10 +67,12 @@
 {#if data.versions.length > 0}
   <p id="version-timestamp">Older versions may show the time they were replaced.</p>
 {/if}
-{#if data.versions.length === 0}
+{#if error}
+  <p role="alert">{error}</p>
+{:else if data.versions.length === 0}
   <p>No earlier versions are available.</p>
 {:else if data.canRestore}
-  <form method="POST" action={restore} {@attach node => enhance(node, restoreVersion).destroy}>
+  <form method="POST" action={restore} onsubmit={submitRestore}>
     <input type="hidden" name="revision" value={data.head.revision} />
     <label for="version">Version (UTC)</label>
     <select id="version" name="restore" aria-describedby="version-timestamp" required>
