@@ -1,5 +1,6 @@
 <script lang="ts">
   import { enhance, type SubmitFunction } from '$app/forms';
+  import { navigating } from '$app/state';
   import { forgetPendingSave, pendingSaveForDocument } from '#lib/pending-save.ts';
   import type { PageProps } from './$types';
 
@@ -9,6 +10,7 @@
 
   let restoring = $state(false);
   const restoreVersion: SubmitFunction = ({ cancel, formElement, formData }) => {
+    delete document.documentElement.dataset.restoring;
     if (restoring) return cancel();
     restoring = true;
     formData.set('confirmation', 'enhanced');
@@ -18,7 +20,7 @@
     return async ({ result, update }) => {
       try {
         if (result.type === 'redirect' && result.location === destination && pending) forgetPendingSave(pending);
-        if (!formElement.isConnected || data.head !== head) return;
+        if (!formElement.isConnected || data.head !== head || navigating.to) return;
         await update();
       } finally {
         restoring = false;
@@ -37,7 +39,7 @@
 {#if data.versions.length === 0}
   <p>No earlier versions are available.</p>
 {:else if data.canRestore}
-  <form method="POST" action={restore} use:enhance={restoreVersion}>
+  <form method="POST" action={restore} {@attach node => enhance(node, restoreVersion).destroy}>
     <input type="hidden" name="revision" value={data.head.revision} />
     <label for="version">Version (UTC)</label>
     <select id="version" name="restore" aria-describedby="version-timestamp" required>

@@ -225,6 +225,121 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       }
     }
 
+    async function openRestore(site, fromHelp = false) {
+      await site.createDocument();
+      await site.editor.fill(older);
+      await site.button('Save changes').click();
+      await site.saved();
+      if (fromHelp) {
+        await site.page.goto(origin + '/support');
+        await site.page.getByRole('banner').getByRole('link').click();
+        await site.ready();
+      } else await site.open();
+      await site.page.getByRole('link', { name: 'Version history' }).click();
+      await site.page.waitForURL(url => url.pathname === '/versions');
+      await site.page.getByRole('banner').getByRole('link').click();
+      await site.page.waitForURL(origin + '/');
+      await site.editor.fill(newer);
+      await site.page.goBack();
+      const select = site.page.locator('select[name="restore"]');
+      await select.selectOption({ index: 1 });
+      return select;
+    }
+
+    await scenario('restore timing from a direct Help visit', async site => {
+      const select = await openRestore(site, true);
+      await select.evaluate(field => field.form.submit());
+      await site.editor.waitFor();
+      await site.ready();
+      assert.equal(await site.editor.inputValue(), 'First version');
+    });
+
+    await scenario('restore timing while Help is loading', async site => {
+      const select = await openRestore(site);
+      const { page } = site;
+      const held = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      const modules = '**/_app/immutable/nodes/*.js';
+      const load = Promise.withResolvers();
+      access.beforePut = () => {
+        held.resolve();
+        return release.promise;
+      };
+      try {
+        const response = page.waitForResponse(r => r.url().includes('?/restore'));
+        await select.evaluate(field => field.form.requestSubmit());
+        await held.promise;
+        await page.route(modules, async route => {
+          await load.promise;
+          await route.continue();
+        });
+        await Promise.all([
+          page.waitForRequest(modules, { timeout: 5000 }),
+          page.getByRole('link', { name: 'Help and FAQs' }).click()
+        ]);
+        release.resolve();
+        assert.equal((await response).status(), 200);
+        await page.waitForFunction(() => !document.querySelector('button[disabled]'));
+        load.resolve();
+        await page.waitForURL(origin + '/support', { timeout: 5000 });
+        await site.ready();
+        assert.equal(page.url(), origin + '/support');
+      } finally {
+        release.resolve();
+        load.resolve();
+        access.beforePut = undefined;
+      }
+    });
+
+    for (const lost of [false, true]) {
+      await scenario(`restore timing after typing during a ${lost ? 'lost' : 'late'} native response`, async site => {
+        const select = await openRestore(site);
+        const { page } = site;
+        const committed = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        access.beforeRestoreRedirect = () => {
+          committed.resolve();
+          return release.promise;
+        };
+        try {
+          // Chromium defers locator actions while the native navigation is pending.
+          await page.route('**/committed', async route => {
+            await committed.promise;
+            await route.fulfill({ status: 204 });
+          });
+          await page.route('**/typed', route => route.fulfill({ status: 204 }));
+          const typed = page.waitForRequest('**/typed');
+          await select.evaluate(field => {
+            field.form.submit();
+            fetch('/committed').then(() => {
+              document.querySelector('header a').click();
+              const edit = () => {
+                const editor = document.querySelector('textarea');
+                if (!editor) return requestAnimationFrame(edit);
+                editor.value = 'Later edits';
+                editor.dispatchEvent(new Event('input', { bubbles: true }));
+                fetch('/typed');
+              };
+              requestAnimationFrame(edit);
+            });
+          });
+          await typed;
+          if (lost) {
+            await site.open();
+          } else {
+            const redirected = page.waitForURL(url => url.searchParams.has('restored'), { timeout: 5000 });
+            release.resolve();
+            await redirected;
+          }
+          await site.ready();
+          assert.equal(await site.editor.inputValue(), 'Later edits');
+        } finally {
+          release.resolve();
+          access.beforeRestoreRedirect = undefined;
+        }
+      });
+    }
+
     await scenario('restore after Back from an unsaved editor', async site => {
       await site.createDocument();
       await site.editor.fill(older);

@@ -175,11 +175,11 @@
     {/if}
     {#if data.readOnlyMessage}<p>{data.readOnlyMessage}</p>{/if}
     {#if signedIn || form?.message}
-      <form method="POST" action={target ? `/?/save&document=${target}` : '/?/save'} aria-labelledby="editor-heading" use:enhance={save}>
+      <form method="POST" action={target ? `/?/save&document=${target}` : '/?/save'} aria-labelledby="editor-heading" {@attach node => enhance(node, save).destroy}>
         <label for="document">Document Markdown</label>
         <!-- Until a save is confirmed, the stored copy follows the typed text, so it is never older than what the member saw. -->
         <textarea bind:this={editor} id="document" name={field('body')} rows="16" spellcheck="true" readonly={!canEdit || saving}
-          oninput={() => sent.length && remember(editor?.value)}
+          oninput={() => (sent.length || document.documentElement.dataset.restoring === target) && remember(editor?.value)}
           bind:value={() => draftBody, (body) => draft = { data, body }}></textarea>
         <input type="hidden" name="save" value={saveId} />
         <input type="hidden" name="account" value={data.account} />
