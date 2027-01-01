@@ -1596,6 +1596,58 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       });
     }
 
+    await scenario('a delayed HTTP 409 first save stays recoverable after a competing creation', async site => {
+      const { page, editor } = site;
+      await editor.fill('First A');
+      await page.evaluate(() => {
+        const send = window.fetch;
+        window.fetch = async (...args) => {
+          const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+          if (new URL(url, location.href).search.startsWith('?/save')) {
+            window.fetch = send;
+            await new Promise(resolve => { window.releaseSave = resolve; });
+          }
+          return send(...args);
+        };
+      });
+      await site.button('Create document').click();
+      await page.waitForFunction(() => window.releaseSave !== undefined);
+      await page.getByRole('link', { name: 'Help and FAQs' }).click();
+      await editor.waitFor({ state: 'detached' });
+      await site.saveElsewhere('Replacement B', 'Create document');
+      await page.goBack();
+      await site.ready();
+      assert.equal(await editor.inputValue(), 'Replacement B');
+      await site.saved();
+      await page.evaluate(() => window.releaseSave());
+      await site.says('A newer revision exists.');
+      assert.equal(await editor.inputValue(), 'First A');
+      assert.equal((await storedDraft(site))?.body, 'First A');
+    });
+
+    for (const visit of ['Help return', 'reload']) {
+      await scenario(`a delayed lost acknowledgement after an identical return does not resurface as a false conflict (${visit})`, async site => {
+        const { page, editor } = site;
+        await editor.fill(older);
+        await site.holdThroughHelp('Create document');
+        await site.saveElsewhere(older);
+        await page.goBack();
+        await site.ready();
+        await site.saved();
+        await page.evaluate(() => window.loseSave());
+        await page.waitForFunction(() => sessionStorage.getItem('editor-pending-save') === null);
+        await site.saveElsewhere(newer);
+        if (visit === 'Help return') await site.throughHelpAndBack();
+        else {
+          await page.reload();
+          await site.ready();
+        }
+        await site.saved();
+        assert.equal(await editor.inputValue(), newer);
+        assert.equal(await storedDraft(site), null);
+      });
+    }
+
     await scenario('a delayed first-create acknowledgement does not obscure a replacement read-only document', async site => {
       const { page, editor } = site;
       await editor.fill('First A');
