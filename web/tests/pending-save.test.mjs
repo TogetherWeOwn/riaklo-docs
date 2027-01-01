@@ -44,6 +44,25 @@ test('a late confirmation cannot discard replacement text with the same save IDs
   assert.equal(readPendingSave('member').body, 'Replacement');
 });
 
+test('identical text on another revision is not the submitted copy', t => {
+  t.mock.method(Date, 'now', () => 1000);
+  const pending = rememberPendingSave('member', draft);
+  rememberPendingSave('member', { ...draft, revision: 'another' });
+  assert.equal(forgetPendingSave(pending), undefined);
+  assert.equal(readPendingSave('member').revision, 'another');
+});
+
+test('reading a draft preserves the exact copy until its original deadline', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const pending = rememberPendingSave('member', draft);
+  now += 15 * 60 * 1000 - 1;
+  assert.equal(JSON.stringify(readPendingSave('member')), pending);
+  now++;
+  assert.equal(readPendingSave('member'), undefined);
+  assert.equal(sessionStorage.getItem('editor-pending-save'), null);
+});
+
 test('a first save that did not fit can only confirm an empty slot', t => {
   const write = t.mock.method(sessionStorage, 'setItem', full);
   const pending = rememberPendingSave('member', draft);

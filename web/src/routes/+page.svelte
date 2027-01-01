@@ -1,7 +1,7 @@
 <script module lang="ts">
   // Only the browser submits. This identity spans editor visits in the same tab, so even two
   // retries that couldn't replace the same stored copy have distinct owners.
-  let latestSubmission: { pending?: string; id: string; settled?: boolean } | undefined;
+  let latestSubmission: { pending?: string; id: string; seen?: boolean } | undefined;
   let lateSave = $state.raw<{ id: string; revision: string; scope?: string; creating: boolean }>();
 </script>
 
@@ -46,9 +46,11 @@
     return rememberPendingSave(form?.scope ?? data.draftScope, { revision, target, sent, unavailable, body });
   }
 
-  // Don't refresh the expiry of a stored draft while its reply still needs to recognize it.
+  // Keep the original expiry until the matching save is confirmed. A read-only
+  // editor must not recreate a cleared draft while its next read is pending.
   beforeNavigate(({ willUnload }) => {
-    if (data.readOnlyMessage && attempt?.body === draftBody) return;
+    if (data.readOnlyMessage && draft?.data === data) return;
+    if (sent.length && attempt?.body === draftBody) return;
     if (edited && !saving && !willUnload) remember();
   });
 
@@ -89,18 +91,20 @@
     if (!pending) return;
     // A retry can outgrow the stored copy. Its save ID still identifies the revision
     // on the return read, but only for the exact copy that retry owns.
-    const submission = latestSubmission;
-    const owned = submission && submission.pending === JSON.stringify(pending);
+    const stored = latestSubmission && JSON.stringify(pending);
+    const submission = latestSubmission?.pending === stored && latestSubmission;
     const document = savedDocument;
-    if (document && (document.body === pending.body || (owned && document.revision === submission.id))) {
+    const exact = submission && document?.revision === submission.id
+      && (!pending.target || pending.target === document.id);
+    if (document && (document.body === pending.body || exact)) {
       // The save is confirmed, as if its reply had arrived. Text typed from here on is an ordinary edit.
       confirmed = { data, document };
-      // The read settled the stored copy. Either the in-flight retry or a new edit
-      // can retire that exact copy on success, even if the other save fails.
-      if (owned) {
-        submission.settled = true;
-        fallback = submission.pending;
-      } else forgetPendingSave();
+      // The read can see the stored body while a retry is still in flight.
+      // An exact revision retires its fallback even if the reply never arrives.
+      if (submission && !exact) {
+        submission.seen = true;
+        fallback = stored;
+      } else forgetPendingSave(stored);
       return;
     }
     draft = { data, body: pending.body };
@@ -150,7 +154,7 @@
       const head = result.type === 'success' && result.data?.savedHead as Omit<Document, 'body'>;
       const latest = submission === latestSubmission;
       if (latest) latestSubmission = undefined;
-      const retired = head && pending && (latest || submission.settled) && forgetPendingSave(pending);
+      const retired = head && pending && (latest || submission.seen) && forgetPendingSave(pending);
       // A later page owns its own editor, including any save in progress.
       if (!editor || data !== submittedData) {
         if (retired) lateSave = { ...head, scope: submittedData.draftScope, creating };
