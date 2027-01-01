@@ -61,7 +61,7 @@
   // Keep the original expiry until the matching save is confirmed. A read-only
   // editor must not recreate a cleared draft while its next read is pending.
   beforeNavigate(({ willUnload }) => {
-    if (data.readOnlyMessage && draft?.data === data) return;
+    if (!canEdit) return;
     if (sent.length && attempt?.body === draftBody) return;
     if (edited && !saving && !willUnload) remember();
   });
@@ -148,16 +148,16 @@
       } else forgetPendingSave(raw);
       return;
     }
-    attempt = pending;
-    // Typing in the server-rendered editor came after the interrupted save.
-    if (draft?.data !== data || !canEdit) setDraft(pending.body);
-    else if (sent.length) remember(draft.body, true);
+    const gone = pending.unavailable || (pending.target && !document);
+    attempt = gone ? { ...pending, unavailable: true } : pending;
+    // Early typing stays visible for copying even if the old document is gone.
+    // In that case leave the rejected draft in storage for a later visit.
+    if (draft?.data !== data) setDraft(pending.body);
+    else if (sent.length && canEdit) remember(draft.body, true);
     // Nothing was sent, so this is only typed text and the page holds it again. While the member cannot edit, the stored
     // draft stays, because that may change soon.
-    if (memberCanEdit && !sent.length && !pending.unavailable) return forgetPendingSave(raw);
-    const gone = pending.unavailable || (pending.target && !document);
+    if (canEdit && !sent.length) return forgetPendingSave(raw);
     const retry = [pending.revision, ...sent].includes(document?.revision ?? '');
-    if (gone) attempt = { ...pending, unavailable: true };
     saveRequestError = {
       retrySave: retry,
       recovered: true,
@@ -198,10 +198,11 @@
       const head = result.type === 'success' && result.data?.savedHead as Omit<Document, 'body'>;
       const latest = submission === latestSubmission;
       if (latest) latestSubmission = undefined;
-      const retired = head && pending && (latest || submission.seen) && forgetPendingSave(pending);
+      // A full tab may hold another document's draft. Refresh this save without removing that draft.
+      const reconcile = head && (latest || submission.seen) && (!pending || forgetPendingSave(pending));
       // A later page owns its own editor, including any save in progress.
       if (!editor || data !== submittedData) {
-        if (retired) lateSave = { ...head, scope: submittedData.draftScope, creating, previous };
+        if (reconcile) lateSave = { ...head, scope: submittedData.draftScope, creating, previous };
         return;
       }
       try {

@@ -149,14 +149,16 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       }
     });
 
-    for (const failed of [false, true]) {
+    for (const failed of [false, true, 'deleted']) {
       await scenario(`typing before the editor scripts arrive survives hydration (interrupted save: ${failed})`, async site => {
         await site.createDocument();
         if (failed) {
-          await site.dropSave();
+          if (failed === 'deleted') await access.deleteDocument();
+          else await site.dropSave();
           await site.editor.fill(older);
           await site.button('Save changes').click();
-          await site.says('The save could not be confirmed.');
+          if (failed === 'deleted') await site.copyOnly(older);
+          else await site.says('The save could not be confirmed.');
         }
         const release = Promise.withResolvers();
         await site.page.route('**/_app/**/*.js', async route => {
@@ -171,6 +173,13 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
         }
         await site.ready();
         assert.equal(await site.editor.inputValue(), newer);
+        if (failed === 'deleted') {
+          await site.copyOnly(newer);
+          assert.equal((await storedDraft(site)).body, older);
+          await site.throughHelpAndBack();
+          await site.copyOnly(older);
+          return;
+        }
         if (failed) assert.equal((await storedDraft(site)).body, newer);
         else await site.unsaved();
         await site.button(failed ? 'Retry save' : 'Save changes').click();
@@ -561,6 +570,51 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
           } catch (error) {
             if (error.name !== 'QuotaExceededError') throw error;
           }
+        }
+      });
+    }
+
+    for (const expired of [false, true]) {
+      await scenario(`a late save with full storage and another document's draft (expired: ${expired})`, async site => {
+        const { page, editor } = site;
+        await site.createDocument();
+        await site.dropSave();
+        await editor.fill(older);
+        await site.button('Save changes').click();
+        await site.says('The save could not be confirmed.');
+        const original = await storedDraft(site);
+        await access.deleteDocument();
+        await site.saveElsewhere('Document B', 'Create document');
+        await site.open();
+        assert.equal(await editor.inputValue(), 'Document B');
+        assert.deepEqual(await storedDraft(site), original);
+        await fillStorage(site);
+        await editor.fill(finalText.repeat(10));
+        const revision = await page.locator('input[name="save"]').inputValue();
+        const held = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        access.beforePut = () => {
+          held.resolve();
+          return release.promise;
+        };
+        try {
+          const reply = page.waitForResponse(response => isSave(new URL(response.url())));
+          await site.button('Save changes').click();
+          await held.promise;
+          assert.deepEqual(await storedDraft(site), original);
+          access.readOnly = true;
+          if (expired) await page.clock.setFixedTime(original.expires);
+          await site.throughHelpAndBack();
+          assert.equal(await editor.inputValue(), 'Document B');
+          release.resolve();
+          assert.equal((await (await reply).json()).type, 'success');
+          await page.locator(`select[name="revision"] option[value="${revision}"]`).waitFor({ state: 'attached', timeout: 5000 });
+          assert.deepEqual(await storedDraft(site), expired ? null : original);
+          assert.ok(await editor.inputValue() === finalText.repeat(10));
+          await site.saved();
+        } finally {
+          release.resolve();
+          access.beforePut = undefined;
         }
       });
     }
