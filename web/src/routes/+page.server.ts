@@ -8,8 +8,13 @@ import type { Actions, PageServerLoad, RequestEvent } from './$types';
 
 const nativeSaveCookie = '__Host-document-native-save';
 
+function isDraftSnapshot(value: unknown): value is string {
+  return typeof value === 'string' && isUuid(value.slice(0, 36))
+    && (value.length === 36 || /^-\d{13}$/.test(value.slice(36)));
+}
+
 function confirmNativeSave(event: RequestEvent, scope: string | undefined, document: { id: string; revision: string }, snapshot: unknown) {
-  if (!scope || !isUuid(snapshot)) redirect(303, '/');
+  if (!scope || !isDraftSnapshot(snapshot)) redirect(303, '/');
   const receipt = crypto.randomUUID();
   event.cookies.set(nativeSaveCookie + '-' + receipt, [scope, document.id, document.revision, snapshot].join('.'), {
     path: '/', httpOnly: true, secure: true, sameSite: 'lax', maxAge: 15 * 60
@@ -64,7 +69,7 @@ export const load: PageServerLoad = async (event) => {
   const confirmedReceipt = cookie && scope && scope === receiptScope;
   if (cookie && confirmedReceipt) {
     event.cookies.delete(cookie, { path: '/' });
-    if (document && savedDocumentId === document.id && isUuid(savedRevision) && isUuid(snapshot)) {
+    if (document && savedDocumentId === document.id && isUuid(savedRevision) && isDraftSnapshot(snapshot)) {
       event.setHeaders({ 'x-native-draft-confirmation': [scope, document.id, snapshot].join('.') });
     }
   }

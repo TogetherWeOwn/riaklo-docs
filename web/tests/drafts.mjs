@@ -226,37 +226,65 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
     }
 
     for (const [label, saved] of [['Create document', ''], ['Save changes', 'First version']]) {
-      await scenario(`a native ${label.toLowerCase()} supersedes a pre-upgrade draft`, async site => {
-        if (saved) await site.createDocument();
-        await site.editor.fill(older);
-        await site.dropSave();
-        await site.button(label).click();
-        await site.says('The save could not be confirmed.');
-        await site.page.evaluate(() => {
-          const key = 'editor-pending-save';
-          const draft = JSON.parse(sessionStorage.getItem(key));
-          delete draft.snapshotId;
-          sessionStorage.setItem(key, JSON.stringify(draft));
-        });
+      for (const full of [false, true]) {
+        await scenario(`${label} supersedes a pre-upgrade draft with ${full ? 'full' : 'available'} storage`, async site => {
+          if (saved) await site.createDocument();
+          await site.editor.fill(older);
+          await site.dropSave();
+          await site.button(label).click();
+          await site.says('The save could not be confirmed.');
+          await site.page.evaluate(() => {
+            const key = 'editor-pending-save';
+            const draft = JSON.parse(sessionStorage.getItem(key));
+            delete draft.snapshotId;
+            sessionStorage.setItem(key, JSON.stringify(draft));
+          });
 
-        const scripts = '**/_app/**/*.js';
-        await site.page.route(scripts, route => route.abort());
-        await site.open();
-        assert.equal(await site.editor.inputValue(), saved);
-        await site.editor.fill(newer);
-        await site.page.unroute(scripts);
-        const [response] = await Promise.all([
-          site.page.waitForResponse(response => response.request().method() === 'POST' && isSave(new URL(response.url()))),
-          site.submitNative()
-        ]);
-        assert.equal(response.status(), 303);
-        assert.equal(await site.editor.inputValue(), newer);
-        await site.saved();
-        assert.equal(await site.page.evaluate(() => sessionStorage.getItem('editor-pending-save')), null);
-        await site.page.reload();
-        await site.ready();
-        assert.equal(await site.editor.inputValue(), newer);
-      });
+          const scripts = '**/_app/**/*.js';
+          await site.page.route(scripts, route => route.abort());
+          await site.open();
+          assert.equal(await site.editor.inputValue(), saved);
+          if (full) {
+            await site.page.evaluate(() => {
+              // Fill the last partial block too, so adding a snapshot ID cannot fit.
+              for (let size = 1024 * 1024; size; size >>= 1) {
+                const block = 'x'.repeat(size);
+                try {
+                  for (let i = 0; i < 16; i++) sessionStorage.setItem('filler-' + size + '-' + i, block);
+                } catch (error) {
+                  if (error.name !== 'QuotaExceededError') throw error;
+                }
+              }
+            });
+          }
+          await site.editor.fill(newer);
+          if (full) {
+            // A request without a confirmation must leave the original copy available for retry.
+            const stored = () => site.page.evaluate(() => sessionStorage.getItem('editor-pending-save'));
+            const original = await stored();
+            await site.page.route(isSave, route => route.fulfill({ status: 204 }), { times: 1 });
+            const [unconfirmed] = await Promise.all([
+              site.page.waitForResponse(response => isSave(new URL(response.url()))),
+              site.editor.evaluate(editor => editor.form.submit())
+            ]);
+            assert.equal(unconfirmed.status(), 204);
+            assert.equal(await stored(), original);
+          }
+          await site.page.unroute(scripts);
+          const [response] = await Promise.all([
+            site.page.waitForResponse(response => response.request().method() === 'POST' && isSave(new URL(response.url()))),
+            site.submitNative()
+          ]);
+          assert.equal(response.status(), 303);
+          assert.ok(new URL(response.headers().location, origin).searchParams.has('saved'));
+          assert.equal(await site.editor.inputValue(), newer);
+          await site.saved();
+          assert.equal(await site.page.evaluate(() => sessionStorage.getItem('editor-pending-save')), null);
+          await site.page.reload();
+          await site.ready();
+          assert.equal(await site.editor.inputValue(), newer);
+        });
+      }
     }
 
     await scenario('a newer device save arrives before the native confirmation GET', async site => {

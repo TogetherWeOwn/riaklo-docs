@@ -3,9 +3,9 @@ export const clearConfirmedNativeDraft = `(() => {
     const [scope, id, snapshot] = document.currentScript.dataset.confirmedDraft.split('.');
     const key = 'editor-pending-save';
     const draft = JSON.parse(sessionStorage.getItem(key) || 'null');
-    if (draft && draft.scope === scope && draft.snapshotId === snapshot && !draft.unavailable && (draft.target ? draft.target === id : !draft.revision)) {
-      sessionStorage.removeItem(key);
-    }
+    if (!draft || draft.scope !== scope || draft.unavailable || (draft.target ? draft.target !== id : draft.revision)) return;
+    const identity = draft.snapshotId ?? (draft.sent?.at(-1) + '-' + draft.expires);
+    if (identity === snapshot) sessionStorage.removeItem(key);
   } catch {
     // Successful saves remain readable when tab storage is unavailable.
   }
@@ -26,7 +26,13 @@ export const captureNativeDraft = `document.addEventListener('formdata', event =
     if (draft.snapshotId === undefined && draft.expires > Date.now() && typeof draft.body === 'string'
         && typeof draft.revision === 'string' && Array.isArray(draft.sent)) {
       draft.snapshotId = crypto.randomUUID();
-      sessionStorage.setItem(key, JSON.stringify(draft));
+      try {
+        sessionStorage.setItem(key, JSON.stringify(draft));
+      } catch (error) {
+        // A full tab cannot grow the legacy entry. Keep it intact until the save succeeds.
+        if (error.name !== 'QuotaExceededError' || !draft.sent.length) return;
+        draft.snapshotId = draft.sent.at(-1) + '-' + draft.expires;
+      }
     }
     if (draft.snapshotId) event.formData.set('draft-snapshot', draft.snapshotId);
   } catch {
