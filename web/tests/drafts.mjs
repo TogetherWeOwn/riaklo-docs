@@ -372,9 +372,7 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
     }
 
     const longer = 'Latest edit '.repeat(700);
-    async function editAtQuota(site, loss) {
-      await interruptSave(site, loss);
-      const original = await storedDraft(site);
+    async function fillStorage(site) {
       // Leave less than one block free, so Chromium cannot fit the longer replacement.
       const error = await site.page.evaluate(() => {
         const block = 'x'.repeat(8192);
@@ -385,6 +383,12 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
         }
       });
       assert.equal(error, 'QuotaExceededError');
+    }
+
+    async function editAtQuota(site, loss) {
+      await interruptSave(site, loss);
+      const original = await storedDraft(site);
+      await fillStorage(site);
       await site.editor.fill(longer);
       assert.equal(await site.editor.inputValue(), longer);
       assert.deepEqual(await storedDraft(site), original);
@@ -395,6 +399,53 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       sessionStorage.removeItem('filler0');
       sessionStorage.removeItem('filler1');
     });
+    for (const corrected of [true, false]) {
+      await scenario(`first write at quota followed by ${corrected ? 'clock correction' : 'native retries'}`, async site => {
+        await site.createDocument();
+        const { page } = site;
+        await page.clock.install();
+        await fillStorage(site);
+        await site.editor.fill(longer);
+        await site.dropSave();
+        await site.button('Save changes').click();
+        await site.says('The save could not be confirmed.');
+        assert.equal(await storedDraft(site), null);
+        const now = await page.evaluate(() => Date.now());
+        if (corrected) {
+          await page.clock.setSystemTime(now + 16 * 60 * 1000);
+          await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+          await page.clock.setSystemTime(now);
+          await freeSpace(site);
+        } else {
+          await page.addInitScript(() => {
+            sessionStorage.removeItem('filler0');
+            sessionStorage.removeItem('filler1');
+          });
+          access.documentsOff = true;
+          for (let i = 0; i < 3; i++) {
+            await site.submitNative();
+            await site.says('Save could not be confirmed.');
+          }
+          access.documentsOff = false;
+          assert.ok((await storedDraft(site))?.expires <= now + 15 * 60 * 1000);
+        }
+        await site.throughHelpAndBack();
+        assert.ok(await site.editor.inputValue() === (corrected ? 'First version' : longer));
+      });
+    }
+
+    await scenario('first write after an expired edit gets a native refusal', async site => {
+      await site.createDocument();
+      await site.page.clock.install();
+      await site.editor.fill(newer);
+      await site.page.clock.fastForward(16 * 60 * 1000);
+      access.documentsOff = true;
+      await site.submitNative();
+      await site.says('Save could not be confirmed.');
+      assert.equal(await site.editor.inputValue(), newer);
+      assert.equal(await storedDraft(site), null);
+    });
+
     for (const native of [true, false]) {
       await scenario(`quota frees during ${native ? 'a refused native retry' : 'Help navigation'}`, async site => {
         const original = await editAtQuota(site);

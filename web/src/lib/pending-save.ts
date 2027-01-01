@@ -105,6 +105,7 @@ export function rememberPendingSave(scope: string | undefined, draft: PendingSav
       // if confirmed. Keep that exact copy until then, just as when the write succeeded.
       const previous = stored();
       deadline.fallback = previous;
+      if (previous === 'null') scheduleExpiry(previous, deadline);
       const pending = JSON.parse(previous);
       if (pending?.scope === scope && draft.sent.includes(pending.sent.at(-1))) {
         if (Number.isFinite(pending.expires)) scheduleExpiry(previous, draftDeadline(pending), deadline);
