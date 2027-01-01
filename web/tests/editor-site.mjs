@@ -183,6 +183,9 @@ export async function withEditorSite(exercise, { versionHistory = false } = {}) 
             method: request.method, headers, redirect: 'manual',
             body: ['GET', 'HEAD'].includes(request.method) ? undefined : await buffer(request)
           });
+          if (response.status === 303 && request.url.startsWith('/versions?/restore')) {
+            await access.beforeRestoreRedirect?.();
+          }
           outgoing.writeHead(response.status, Object.fromEntries(response.headers));
           outgoing.end(Buffer.from(await response.arrayBuffer()));
         } catch (error) {
