@@ -1,6 +1,14 @@
 export const clearConfirmedNativeDraft = `(() => {
   try {
-    const [scope, id, snapshot] = document.currentScript.dataset.confirmedDraft.split('.');
+    const [scope, id, snapshot, saveId] = document.currentScript.dataset.confirmedDraft.split('.');
+    if (saveId) {
+      try {
+        const note = JSON.parse(sessionStorage.getItem('native-save') || 'null');
+        if (Array.isArray(note) && note[0] === saveId) sessionStorage.removeItem('native-save');
+      } catch {}
+      try { localStorage.removeItem('n-' + saveId); } catch {}
+    }
+    if (!snapshot) return;
     const key = 'editor-pending-save';
     const draft = JSON.parse(sessionStorage.getItem(key) || 'null');
     if (!draft || draft.scope !== scope || draft.unavailable || (draft.target ? draft.target !== id : draft.revision)) return;

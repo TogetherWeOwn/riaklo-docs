@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
-import { canRefresh, forgetPendingSave, readPendingSave, rememberPendingSave } from '#lib/pending-save.ts';
+import { canRefresh, draftDeadline, forgetPendingSave, readPendingSave, rememberPendingSave } from '#lib/pending-save.ts';
 
 const draft = { body: 'First edit', revision: 'base', target: 'document', sent: ['first'] };
 const retry = { ...draft, body: 'Later edit', sent: ['first', 'retry'] };
@@ -15,6 +15,8 @@ beforeEach(t => {
   };
   Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: storage });
   t.after(() => {
+    Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: storage });
+    forgetPendingSave();
     if (original) Object.defineProperty(globalThis, 'sessionStorage', original);
     else delete globalThis.sessionStorage;
   });
@@ -27,22 +29,25 @@ function full() {
 test('a failed retry and reopen with room in the tab keep the original deadline', t => {
   let now = 1000;
   t.mock.method(Date, 'now', () => now);
-  const original = rememberPendingSave('member', draft);
-  const deadline = now + 15 * 60 * 1000;
+  t.mock.method(performance, 'now', () => now);
+  Object.defineProperty(performance, 'timeOrigin', { configurable: true, value: 0 });
+  const deadline = draftDeadline();
+  const original = rememberPendingSave('member', draft, deadline);
+  const expires = now + 15 * 60 * 1000;
   const unchanged = { ...retry, body: draft.body };
 
   now += 60 * 1000;
-  const submitted = rememberPendingSave('member', unchanged);
+  const submitted = rememberPendingSave('member', unchanged, deadline);
   assert.notEqual(submitted, original);
   now += 60 * 1000;
-  rememberPendingSave('member', unchanged);
+  rememberPendingSave('member', unchanged, deadline);
 
-  now = deadline - 1;
+  now = expires - 1;
   const reopened = readPendingSave('member');
   assert.equal(reopened.pending.body, draft.body);
   assert.deepEqual(reopened.pending.sent, unchanged.sent);
   assert.equal(forgetPendingSave(original), undefined);
-  now = deadline;
+  now = expires;
   assert.equal(readPendingSave('member'), undefined);
   assert.equal(sessionStorage.getItem('editor-pending-save'), null);
 });
@@ -50,17 +55,20 @@ test('a failed retry and reopen with room in the tab keep the original deadline'
 test('a retry that starts fitting after a full tab keeps the fallback deadline', t => {
   let now = 1000;
   t.mock.method(Date, 'now', () => now);
-  const original = rememberPendingSave('member', draft);
-  const deadline = now + 15 * 60 * 1000;
+  t.mock.method(performance, 'now', () => now);
+  Object.defineProperty(performance, 'timeOrigin', { configurable: true, value: 0 });
+  const deadline = draftDeadline();
+  const original = rememberPendingSave('member', draft, deadline);
+  const expires = now + 15 * 60 * 1000;
 
-  now = deadline - 2;
+  now = expires - 2;
   const write = t.mock.method(sessionStorage, 'setItem', full);
-  assert.equal(rememberPendingSave('member', retry), original);
+  assert.equal(rememberPendingSave('member', retry, deadline), original);
   assert.equal(readPendingSave('member').raw, original);
   write.mock.restore();
 
   now++;
-  const reopened = rememberPendingSave('member', retry);
+  const reopened = rememberPendingSave('member', retry, deadline);
   assert.equal(readPendingSave('member').raw, reopened);
   assert.equal(readPendingSave('member').pending.body, retry.body);
   now++;
@@ -68,17 +76,20 @@ test('a retry that starts fitting after a full tab keeps the fallback deadline',
   assert.equal(sessionStorage.getItem('editor-pending-save'), null);
 });
 
-test('editing back to the submitted text gives that draft a fresh deadline', t => {
+test('editing back to the submitted text gives that draft a fresh deadline and snapshotId', t => {
   let now = 1000;
   t.mock.method(Date, 'now', () => now);
-  const original = rememberPendingSave('member', draft);
-  const deadline = now + 15 * 60 * 1000;
+  t.mock.method(performance, 'now', () => now);
+  Object.defineProperty(performance, 'timeOrigin', { configurable: true, value: 0 });
+  const original = rememberPendingSave('member', draft, draftDeadline());
+  const expires = now + 15 * 60 * 1000;
 
   now += 60 * 1000;
-  rememberPendingSave('member', { ...draft, body: 'New text' }, { edited: true });
-  const replacement = rememberPendingSave('member', draft, { edited: true });
+  rememberPendingSave('member', { ...draft, body: 'New text' }, draftDeadline());
+  const replacement = rememberPendingSave('member', draft, draftDeadline());
   assert.equal(forgetPendingSave(original), undefined);
-  now = deadline;
+  assert.notEqual(JSON.parse(replacement).snapshotId, JSON.parse(original).snapshotId);
+  now = expires;
   assert.equal(readPendingSave('member').raw, replacement);
   assert.equal(readPendingSave('member').pending.body, draft.body);
   now += 60 * 1000;
@@ -92,12 +103,14 @@ for (const [label, scope, next] of [
   test(`${label} gets a fresh deadline`, t => {
     let now = 1000;
     t.mock.method(Date, 'now', () => now);
-    rememberPendingSave('member', draft);
-    const deadline = now + 15 * 60 * 1000;
+    t.mock.method(performance, 'now', () => now);
+    Object.defineProperty(performance, 'timeOrigin', { configurable: true, value: 0 });
+    rememberPendingSave('member', draft, draftDeadline());
+    const expires = now + 15 * 60 * 1000;
 
     now += 60 * 1000;
-    const replacement = rememberPendingSave(scope, next);
-    now = deadline;
+    const replacement = rememberPendingSave(scope, next, draftDeadline());
+    now = expires;
     assert.equal(readPendingSave(scope).raw, replacement);
     now += 60 * 1000;
     assert.equal(readPendingSave(scope), undefined);
@@ -105,12 +118,12 @@ for (const [label, scope, next] of [
 }
 
 test('a full tab restores the previous attempt until the matching retry is confirmed', () => {
-  const previous = rememberPendingSave('member', draft);
+  const previous = rememberPendingSave('member', draft, draftDeadline());
   assert.ok(previous);
   sessionStorage.setItem = full;
-  assert.equal(rememberPendingSave('other', retry), undefined);
-  assert.equal(rememberPendingSave('member', { ...retry, sent: ['different'] }), undefined);
-  const pending = rememberPendingSave('member', retry);
+  assert.equal(rememberPendingSave('other', retry, draftDeadline()), undefined);
+  assert.equal(rememberPendingSave('member', { ...retry, sent: ['different'] }, draftDeadline()), undefined);
+  const pending = rememberPendingSave('member', retry, draftDeadline());
   assert.equal(pending, previous);
   assert.equal(readPendingSave('member').pending.body, draft.body);
   assert.equal(forgetPendingSave(pending), true);
@@ -119,29 +132,31 @@ test('a full tab restores the previous attempt until the matching retry is confi
 
 test('a save without a stored copy can refresh only without a competing draft', () => {
   assert.equal(canRefresh('document'), true);
-  const original = rememberPendingSave('member', draft);
+  const original = rememberPendingSave('member', draft, draftDeadline());
   assert.equal(canRefresh('other'), true);
   assert.equal(canRefresh('document'), false);
   assert.equal(sessionStorage.getItem('editor-pending-save'), original);
 });
 
 test('a late confirmation can reconcile an expired slot', () => {
-  const pending = rememberPendingSave('member', draft);
+  const pending = rememberPendingSave('member', draft, draftDeadline());
   forgetPendingSave();
   assert.equal(forgetPendingSave(pending), true);
 });
 
 test('a late confirmation cannot discard replacement text with the same save IDs', () => {
-  const pending = rememberPendingSave('member', draft);
-  rememberPendingSave('member', { ...draft, body: 'Replacement' });
+  const pending = rememberPendingSave('member', draft, draftDeadline());
+  rememberPendingSave('member', { ...draft, body: 'Replacement' }, draftDeadline());
   assert.equal(forgetPendingSave(pending), undefined);
   assert.equal(readPendingSave('member').pending.body, 'Replacement');
 });
 
 test('identical text on another revision is not the submitted copy', t => {
   t.mock.method(Date, 'now', () => 1000);
-  const pending = rememberPendingSave('member', draft);
-  rememberPendingSave('member', { ...draft, revision: 'another' });
+  t.mock.method(performance, 'now', () => 1000);
+  Object.defineProperty(performance, 'timeOrigin', { configurable: true, value: 0 });
+  const pending = rememberPendingSave('member', draft, draftDeadline());
+  rememberPendingSave('member', { ...draft, revision: 'another' }, draftDeadline());
   assert.equal(forgetPendingSave(pending), undefined);
   assert.equal(readPendingSave('member').pending.revision, 'another');
 });
@@ -149,7 +164,9 @@ test('identical text on another revision is not the submitted copy', t => {
 test('reading an unusually formatted draft preserves the exact copy until its original deadline', t => {
   let now = 1000;
   t.mock.method(Date, 'now', () => now);
-  const saved = rememberPendingSave('member', draft);
+  t.mock.method(performance, 'now', () => now);
+  Object.defineProperty(performance, 'timeOrigin', { configurable: true, value: 0 });
+  const saved = rememberPendingSave('member', draft, draftDeadline());
   const raw = '{ "10": "extra", "2": true,\n' + saved.slice(1);
   sessionStorage.setItem('editor-pending-save', raw);
   now += 15 * 60 * 1000 - 1;
@@ -162,7 +179,7 @@ test('reading an unusually formatted draft preserves the exact copy until its or
 });
 
 test('the exact draft returned by a read can only remove its own stored copy', () => {
-  const value = JSON.parse(rememberPendingSave('member', draft));
+  const value = JSON.parse(rememberPendingSave('member', draft, draftDeadline()));
   const raw = JSON.stringify(value, null, 2);
   sessionStorage.setItem('editor-pending-save', raw);
   const recovered = readPendingSave('member');
@@ -176,21 +193,21 @@ test('the exact draft returned by a read can only remove its own stored copy', (
 
 test('a first save that did not fit can only confirm an empty slot', t => {
   const write = t.mock.method(sessionStorage, 'setItem', full);
-  const pending = rememberPendingSave('member', draft);
+  const pending = rememberPendingSave('member', draft, draftDeadline());
   assert.ok(pending);
   assert.equal(forgetPendingSave(pending), true);
   write.mock.restore();
-  rememberPendingSave('member', retry);
+  rememberPendingSave('member', retry, draftDeadline());
   assert.equal(forgetPendingSave(pending), undefined);
   assert.equal(readPendingSave('member').pending.body, retry.body);
 });
 
 test('disabled storage neither blocks saving nor reports a confirmed removal', () => {
-  const pending = rememberPendingSave('member', draft);
+  const pending = rememberPendingSave('member', draft, draftDeadline());
   Object.defineProperty(globalThis, 'sessionStorage', {
     get() { throw new DOMException('Disabled', 'SecurityError'); }
   });
-  assert.equal(rememberPendingSave('member', retry), undefined);
+  assert.equal(rememberPendingSave('member', retry, draftDeadline()), undefined);
   assert.equal(canRefresh('document'), false);
   assert.equal(readPendingSave('member'), undefined);
   assert.equal(forgetPendingSave(pending), undefined);
