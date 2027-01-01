@@ -297,6 +297,7 @@ test('document permission matrix on built Workers with D1 and fake body storage'
     assert.equal(await recordedAdmission(), ownerKey);
     await db.prepare("INSERT INTO erasures (owner, token, ready_at, closing) VALUES (?, 'fixture', 0, 1)").bind(ownerKey).run();
     assert.equal(await admission('owner', 'POST'), 409, 'Closure refuses enrollment');
+    assert.equal(await admission('owner'), 409, 'Pause refuses a closing account with saved work');
     await db.prepare('DELETE FROM erasures WHERE owner = ?').bind(ownerKey).run();
 
     const health = await call('/health', null, 200);
