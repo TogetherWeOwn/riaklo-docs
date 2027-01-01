@@ -40,7 +40,8 @@
   const saveError = $derived(saveRequestError ?? (form?.message ? form : undefined));
 
   function remember(body = draftBody) {
-    return rememberPendingSave(form?.scope ?? data.draftScope, { revision, target, sent, unavailable, body });
+    const scope = form?.message ? form.scope : data.draftScope;
+    return rememberPendingSave(scope, { revision, target, sent, unavailable, body });
   }
 
   // A link replaces the editor. While saving, the editor is read-only and its exact draft is already
@@ -114,7 +115,8 @@
     return async ({ result, update }) => {
       // Only retire the exact entry held at submission, including the sign-in, save IDs and text.
       const head = result.type === 'success' && result.data?.savedHead as Omit<Document, 'body'>;
-      if (head && pending && submission === latestSubmission) forgetPendingSave(pending);
+      const switched = result.type === 'failure' && result.data?.switched === true;
+      if ((head || switched) && pending && submission === latestSubmission) forgetPendingSave(pending);
       // A later page owns its own editor, including any save in progress.
       if (!editor || data !== submittedData) return;
       try {
