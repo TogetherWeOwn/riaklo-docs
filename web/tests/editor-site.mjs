@@ -26,7 +26,7 @@ const storageOrigin = 'https://storage.example.test';
 const cookieName = '__Host-document-session';
 const subject = 'accessibility-fixture';
 
-async function localSite(origin, key, token, access) {
+async function localSite(origin, key, token, access, versionHistory) {
   const bundle = resolve(process.env.A11Y_BUNDLE ?? '.svelte-kit/a11y-worker');
   const assets = resolve(process.env.A11Y_ASSETS ?? '.svelte-kit/cloudflare/client');
   const api = resolve(process.env.A11Y_API ?? '../workers/api/build');
@@ -89,7 +89,7 @@ async function localSite(origin, key, token, access) {
         ],
         compatibilityDate,
         bindings: {
-          DOCS_TEST_ENABLED: 'true', CORE_ISSUER: issuer, TEST_LANE: lane,
+          DOCS_TEST_ENABLED: 'true', CORE_ISSUER: issuer, TEST_LANE: lane, REVISION_COMPACTION_ENABLED: String(versionHistory),
           KOFRA_ENDPOINT: storageOrigin, KOFRA_REGION: 'test', KOFRA_BUCKET: 'fixture',
           KOFRA_ACCESS_KEY_ID: 'fixture-id', KOFRA_SECRET_ACCESS_KEY: 'fixture-key'
         },
@@ -162,7 +162,7 @@ async function localHttps() {
   }
 }
 
-export async function withEditorSite(exercise) {
+export async function withEditorSite(exercise, { versionHistory = false } = {}) {
   const hosted = process.env.A11Y_URL;
   const sha = process.env.A11Y_SHA;
   if (hosted) {
@@ -182,7 +182,7 @@ export async function withEditorSite(exercise) {
   let browser;
   try {
     if (server) {
-      worker = await localSite(origin, key, token, access);
+      worker = await localSite(origin, key, token, access, versionHistory);
       // Serve native downloads over HTTPS and keep the app's origin and secure-cookie checks in use.
       server.on('request', async (request, outgoing) => {
         try {
@@ -198,6 +198,9 @@ export async function withEditorSite(exercise) {
             method: request.method, headers, redirect: 'manual',
             body: ['GET', 'HEAD'].includes(request.method) ? undefined : await buffer(request)
           });
+          if (response.status === 303 && request.url.startsWith('/versions?/restore')) {
+            await access.beforeRestoreRedirect?.();
+          }
           outgoing.writeHead(response.status, Object.fromEntries(response.headers));
           outgoing.end(Buffer.from(await response.arrayBuffer()));
         } catch (error) {

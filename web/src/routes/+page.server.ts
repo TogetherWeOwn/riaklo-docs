@@ -78,6 +78,13 @@ export const load: PageServerLoad = async (event) => {
       event.setHeaders({ 'x-native-draft-confirmation': [scope, document.id, validSnapshot, validSaveId].join('.') });
     }
   }
+  const restoredReceipt = event.url.searchParams.get('restored');
+  const restoredCookie = isUuid(restoredReceipt) ? '__Host-document-restore-' + restoredReceipt : undefined;
+  const [rScope, restoredDocument, restored, rSnapshot] = (restoredCookie ? event.cookies.get(restoredCookie) ?? '' : '').split('.');
+  // A later save may already be visible. The receipt identifies the draft discarded by the restore.
+  const nativeRestore = restoredCookie && scope && scope === rScope && document && restoredDocument === document.id
+    && isUuid(restored) && isUuid(rSnapshot) ? rSnapshot : undefined;
+  if (restoredCookie && nativeRestore) event.cookies.delete(restoredCookie, { path: '/' });
   return {
     requestId,
     readOnlyMessage: frozen ? readOnlyMessage : undefined,
@@ -89,6 +96,7 @@ export const load: PageServerLoad = async (event) => {
     deletion: member ? event.url.searchParams.get('deletion') : null,
     canEdit,
     draftScope: scope,
+    nativeRestore,
     account: member ? await accountKey(member.subject) : undefined,
     canExport: member?.canExport ?? false,
     document

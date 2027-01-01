@@ -1,5 +1,5 @@
 import { isHttpError, redirect } from '@sveltejs/kit';
-import { documentMember } from '#lib/server/account.ts';
+import { documentMember, draftScope } from '#lib/server/account.ts';
 import { documentRequest } from '#lib/server/document.ts';
 import { readEditorForm } from '#lib/server/form.ts';
 import { failRequest, preview } from '#lib/server/platform.ts';
@@ -38,7 +38,7 @@ export const load: PageServerLoad = async (event) => {
       || !Number.isSafeInteger(version.saved_at) || !Number.isFinite(new Date(version.saved_at * 1000).getTime()))) {
     failRequest(event, 503, unavailable);
   }
-  return { ...history, canRestore: member.canEdit && !readOnly(event) };
+  return { ...history, draftScope: await draftScope(event), canRestore: member.canEdit && !readOnly(event) };
 };
 
 export const actions: Actions = {
@@ -65,8 +65,17 @@ export const actions: Actions = {
     if (response.status === 403) failRequest(event, 403, 'You do not have access to this document.');
     if (response.status === 409) failRequest(event, 409, 'A newer revision exists. Reopen version history before restoring.');
     if (!response.ok) failRequest(event, 503, unavailable);
-    const saved = await response.json().catch(() => null) as { id: string } | null;
-    if (!saved || !uuid.test(saved.id)) failRequest(event, 503, unavailable);
-    redirect(303, `/?document=${saved.id}`);
+    const saved = await response.json().catch(() => null) as { id: string; revision: string } | null;
+    if (!saved || !uuid.test(saved.id) || !uuid.test(saved.revision)) failRequest(event, 503, unavailable);
+    const destination = `/?document=${saved.id}`;
+    if (form.get('confirmation') === 'enhanced') redirect(303, destination);
+    const scope = await draftScope(event);
+    const snapshot = form.get('draft-snapshot');
+    if (!scope || !snapshot || !uuid.test(snapshot)) redirect(303, destination);
+    const receipt = crypto.randomUUID();
+    event.cookies.set('__Host-document-restore-' + receipt, [scope, saved.id, saved.revision, snapshot].join('.'), {
+      path: '/', httpOnly: true, secure: true, sameSite: 'lax', maxAge: 15 * 60
+    });
+    redirect(303, destination + '&restored=' + receipt);
   }
 };

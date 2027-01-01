@@ -16,10 +16,10 @@ let expiryTimer: ReturnType<typeof setTimeout> | undefined;
 let editing: Deadline | undefined;
 let checkExpiry: (() => void) | undefined;
 let onHide: (() => void) | undefined;
-const rem = (d: Deadline) => d.remaining();
+const rem = (d: Deadline) => d.r();
 const rm = (k: string, s: Storage = ss()) => s.removeItem(k);
 const put = (k: string, v: string, s: Storage = ss()) => s.setItem(k, v);
-export const setHide = (fn: () => void) => { onHide = fn; };
+export const setHide = (fn: () => void) => onHide = fn;
 
 const listen = (event: string, fn: () => void, options?: boolean | AddEventListenerOptions) => addEventListener(event, fn, options);
 
@@ -49,13 +49,14 @@ interface PendingSave extends SaveAttempt {
   /** Outgoing save ID when a pre-hydration edit was flushed on pagehide. */
   after?: string;
   snapshotId?: string;
-  seen?: boolean;
+  s?: boolean;
 }
 
 const ss = () => sessionStorage;
 const ls = () => localStorage;
 const get = (k: string, s: Storage = ss()) => s.getItem(k);
-const stored = () => get(key) ?? 'null';
+const nl = 'null';
+const stored = () => get(key) ?? nl;
 
 // timeOrigin puts each page's monotonic clock on the same timeline across navigation.
 // Keep the wall deadline too, since the monotonic clock can pause during sleep.
@@ -71,7 +72,7 @@ export function draftDeadline({ expires, end = expires }: { expires: number; end
     end,
     // On a failed write, keep the exact storage snapshot (including 'null' for an empty tab).
     fb: '',
-    remaining() {
+    r() {
       const now = elapsed();
       return (this.end = Math.min(this.end, now + lifetime, now + expires - nowMs())) - now;
     }
@@ -102,10 +103,7 @@ export function captureSubmission(data: FormData, deadline: Deadline) {
     const original = stored();
     nativeSave = id;
     queueMicrotask(() => {
-      if (data.get(confKey) !== n) {
-        nativeSave = null;
-        return;
-      }
+      if (data.get(confKey) !== n) return void (nativeSave = null);
       listen('pagehide', () => {
         try {
           if (id && nativeSave === id && rem(deadline) > 0 && stored() === original) {
@@ -126,7 +124,7 @@ export function captureSubmission(data: FormData, deadline: Deadline) {
 export function clearNative(revision?: string) {
   const clear = (store: Storage, k: string, match?: string) => {
     try {
-      const v = parse(get(k, store) ?? 'null');
+      const v = parse(get(k, store) ?? nl);
       if (isArray(v) && len(v) === 4 && (!match || v[0] === match)
         && (v[0] === revision || rem(draftDeadline({ expires: v[1], end: v[2] })) <= 0)) {
         rm(k, store);
@@ -193,7 +191,7 @@ export function forgetPendingSave(expected?: string) {
   try {
     // A return read may have expired this copy before its confirmation arrived.
     const current = expected && stored();
-    if (!expected || current === expected || current === 'null') {
+    if (!expected || current === expected || current === nl) {
       rm(key);
       rm(seenKey);
       clearTimeout(expiryTimer);
@@ -214,7 +212,7 @@ export function rememberPendingSave(scope: string | undefined, draft: PendingSav
     if (expected && current !== expected) return;
     // A delayed write may replace its own fallback, never a different edit.
     const fb = deadline.fb;
-    if (fb && current !== 'null' && current !== fb) return;
+    if (fb && current !== nl && current !== fb) return;
     const { expires, end } = deadline;
     let snapshotId: string | undefined;
     try {
@@ -235,7 +233,7 @@ export function rememberPendingSave(scope: string | undefined, draft: PendingSav
       // When the retry doesn't fit, it still supersedes the last stored attempt in this sign-in
       // if confirmed. Keep that exact copy until then, just as when the write succeeded.
       deadline.fb = current;
-      if (current === 'null') {
+      if (current === nl) {
         scheduleExpiry(current, deadline);
         return current;
       }
@@ -251,16 +249,16 @@ export function rememberPendingSave(scope: string | undefined, draft: PendingSav
   }
 }
 
-export function readPendingSave(scope: string | undefined): { pending: PendingSave & { deadline: Deadline }; raw: string } | undefined {
+export function readPendingSave(scope: string | undefined): { pending: PendingSave & { d: Deadline }; raw: string } | undefined {
   try {
     const raw = stored();
     const pending = parse(raw);
     if (scope && pending?.scope === scope && isFin(pending.expires)
       && isStr(pending.revision) && isStr(pending.body)
       && isArray(pending.sent)) {
-      const deadline = pending.deadline = draftDeadline(pending);
+      const deadline = pending.d = draftDeadline(pending);
       if (rem(deadline) > 0) {
-        pending.seen = get(seenKey) === '' + sig(raw);
+        pending.s = get(seenKey) === '' + sig(raw);
         scheduleExpiry(raw, deadline);
         return { pending, raw };
       }
