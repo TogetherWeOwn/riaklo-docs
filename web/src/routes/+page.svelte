@@ -4,13 +4,14 @@
   let latestSubmission: { pending?: string; id: string; seen?: boolean } | undefined;
   let lateSave = $state.raw<{ id: string; revision: string; scope?: string; creating: boolean; previous: string[]; from?: PageProps['data'] }>();
   let lateRecovery = $state.raw<string>();
+  let isDirty = false;
 </script>
 
 <script lang="ts">
   import { untrack } from 'svelte';
   import { applyAction, deserialize } from '$app/forms';
   import { afterNavigate, beforeNavigate, onNavigate, preloadData } from '$app/navigation';
-  import { uuid, nativeSave, captureSubmission, setDeadline, setHide, nativeDeadline, clearNative, draftDeadline, canRefresh, forgetPendingSave, readPendingSave, rememberPendingSave, type SaveAttempt } from '#lib/pending-save.ts';
+  import { isStr, uuid, nativeSave, captureSubmission, setDeadline, setHide, nativeDeadline, clearNative, draftDeadline, canRefresh, forgetPendingSave, readPendingSave, rememberPendingSave, type SaveAttempt } from '#lib/pending-save.ts';
   import type { Document } from '#lib/server/document.ts';
   import type { PageProps } from './$types';
 
@@ -33,9 +34,10 @@
   let editor = $state.raw<HTMLTextAreaElement>();
   let saving = $state(false);
   let confirmedRefresh = $state.raw<PageProps['data']>();
-  const docEl = typeof document !== 'undefined' && document;
+  const docEl = typeof document < 'u' && document;
+  const q = <T extends Element>(s: string) => docEl ? docEl.querySelector<T>(s) : null;
   const alive = (visit: PageProps['data']) => editor && data === visit;
-  let saveId = $state.raw<string>((docEl && docEl.querySelector<HTMLInputElement>('[name=save]')?.value) || uuid());
+  let saveId = $state.raw<string>(q<HTMLInputElement>('[name=save]')?.value || uuid());
   // Include the account key so the browser does not restore one account's typed text into another's page.
   function field(name: string) {
     return data.account ? `${name}-${data.account}` : name;
@@ -69,7 +71,7 @@
   }
 
   // The server-rendered editor already accepts input while scripts load.
-  const initial = docEl && docEl.querySelector<HTMLTextAreaElement>('#text');
+  const initial = q<HTMLTextAreaElement>('#text');
   let preHydrated = false;
   if (initial && initial.name === field('body') && initial.value !== initial.defaultValue) {
     preHydrated = true;
@@ -87,6 +89,10 @@
   // Keep the original expiry until the matching save is confirmed. A read-only
   // editor must not recreate a cleared draft while its next read is pending.
   let leaving = false;
+  $effect(() => {
+    isDirty = !!editor && edited;
+    return () => { isDirty = false; };
+  });
   beforeNavigate(({ willUnload }) => {
     leaving = !willUnload;
     retryWrite();
@@ -190,7 +196,7 @@
     }
     if (!recovered) return;
     const { pending, raw } = recovered;
-    if (expected && (raw !== expected || local)) return;
+    if (expected && (raw !== expected || (local && edited))) return;
     // A retry can outgrow the stored copy. Its save ID still identifies the revision
     // on the return read, but only for the exact copy that retry owns.
     const submission = latestSubmission?.pending === raw && latestSubmission;
@@ -202,7 +208,10 @@
       // A first save has no document ID yet. Its submitted revision can identify the new document.
       // Keep an unmatched first-save draft with different text visible as a conflict instead of hiding it.
       if (!(pt ? pt === saved.id : exact || ps.includes(rev))) {
-        if (pt || submission) return;
+        if (pt || submission) {
+          if (sameBody && !pt) (submission as NonNullable<typeof latestSubmission>).seen = true;
+          return;
+        }
         if (sameBody) return void forgetPendingSave(raw);
       } else if (sameBody || exact) {
         // The save is confirmed, as if its reply had arrived. Text typed from here on is an ordinary edit.
@@ -284,7 +293,7 @@
     saveRequestError = undefined;
     saving = true;
     let result: ReturnType<typeof deserialize>;
-    const unknownError: ReturnType<typeof deserialize> = { type: 'error', status: undefined, error: undefined as unknown as App.Error };
+    const unknownError = { type: 'error' } as ReturnType<typeof deserialize>;
     try {
       const response = await fetch(node.action, {
         method: 'POST',
@@ -295,7 +304,7 @@
       const text = await response.text();
       let parsed: ReturnType<typeof deserialize> | undefined;
       try {
-        parsed = text === '' && !response.ok ? undefined : deserialize(text);
+        parsed = !text && !response.ok ? undefined : deserialize(text);
       } catch (cause) {
         if (response.ok && !response.redirected) throw cause;
       }
@@ -307,7 +316,7 @@
       } else if (response.ok) {
         throw new Error('Unexpected response');
       } else {
-        result = typeof (parsed as { message?: unknown })?.message === 'string'
+        result = isStr((parsed as { message?: unknown })?.message)
           ? { type: 'error', status: response.status, error: parsed as unknown as App.Error }
           : unknownError;
       }
@@ -316,7 +325,7 @@
     }
     // Only retire this submission's exact entry, including the sign-in, save IDs and text.
     const type = result.type;
-    const payload = 'data' in result ? result.data : undefined;
+    const payload = (result as { data?: Record<string, unknown> }).data;
     const head = type === 'success' && payload?.savedHead as Omit<Document, 'body'>;
     const latest = submission === latestSubmission;
     if (latest) latestSubmission = undefined;
@@ -330,7 +339,8 @@
     if (reconcile && (stale || leaving)) {
       lateSave = { ...head, scope: submittedData.draftScope, creating, previous, from: stale ? undefined : data };
     } else if (stale && !head && !switched && latest && pendingEntry) {
-      lateRecovery = pendingEntry;
+      if (submission.seen && !isDirty) forgetPendingSave(pendingEntry);
+      else lateRecovery = pendingEntry;
     }
     if (stale) return;
     try {

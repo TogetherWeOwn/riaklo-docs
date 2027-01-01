@@ -3010,28 +3010,44 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
     });
 
     for (const create of [true, false]) {
-      for (const visit of ['Help return', 'reload']) {
-        await scenario(`a delayed lost acknowledgement after an identical return does not resurface as a false conflict (${create ? 'create' : 'update'}, ${visit})`, async site => {
-          const { page, editor } = site;
-          if (!create) await site.createDocument();
-          await editor.fill(older);
-          await site.holdThroughHelp(create ? 'Create document' : 'Save changes');
-          await site.saveElsewhere(older);
-          await page.goBack();
-          await site.ready();
-          await site.saved();
-          await page.evaluate(() => window.loseSave());
-          await page.waitForFunction(() => sessionStorage.getItem('editor-pending-save') === null);
-          await site.saveElsewhere(newer);
-          if (visit === 'Help return') await site.throughHelpAndBack();
-          else {
-            await page.reload();
+      for (const extra of ['plain', 'edit and undo', 'second Help']) {
+        for (const visit of extra === 'second Help' ? ['Help return'] : ['Help return', 'reload']) {
+          await scenario(`a delayed lost acknowledgement after an identical return does not resurface as a false conflict (${create ? 'create' : 'update'}, ${extra}, ${visit})`, async site => {
+            const { page, editor } = site;
+            if (!create) await site.createDocument();
+            await editor.fill(older);
+            await site.holdThroughHelp(create ? 'Create document' : 'Save changes');
+            await site.saveElsewhere(older);
+            await page.goBack();
             await site.ready();
-          }
-          await site.saved();
-          assert.equal(await editor.inputValue(), newer);
-          assert.equal(await storedDraft(site), null);
-        });
+            await site.saved();
+            if (extra === 'edit and undo') {
+              await editor.focus();
+              await page.keyboard.type('x');
+              await page.keyboard.press('Control+z');
+              assert.equal(await editor.inputValue(), older);
+              await site.saved();
+            } else if (extra === 'second Help') {
+              await visitHelp(site);
+            }
+            await page.evaluate(() => window.loseSave());
+            await page.waitForFunction(() => sessionStorage.getItem('editor-pending-save') === null);
+            await site.saveElsewhere(newer);
+            if (extra === 'second Help') {
+              await page.goBack();
+              await editor.waitFor();
+              await site.ready();
+            } else if (visit === 'Help return') {
+              await site.throughHelpAndBack();
+            } else {
+              await page.reload();
+              await site.ready();
+            }
+            await site.saved();
+            assert.equal(await editor.inputValue(), newer);
+            assert.equal(await storedDraft(site), null);
+          });
+        }
       }
     }
 

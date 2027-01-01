@@ -4,7 +4,7 @@ const lifetime = 15 * 60 * 1000;
 const parse = JSON.parse;
 const str = JSON.stringify;
 const isArray = Array.isArray;
-const isStr = (v: unknown): v is string => typeof v === 'string';
+export const isStr = (v: unknown): v is string => typeof v === 'string';
 export const uuid = () => crypto.randomUUID();
 let expiryTimer: ReturnType<typeof setTimeout> | undefined;
 let editing: Deadline | undefined;
@@ -15,8 +15,8 @@ export const setHide = (fn: () => void) => { onHide = fn; };
 const listen = (event: string, fn: () => void, options?: boolean | AddEventListenerOptions) => window.addEventListener(event, fn, options);
 
 // A suspended tab may resume before its timeout runs, including on an in-app Help page.
-if (typeof window !== 'undefined') {
-  for (const event of ['pageshow', 'visibilitychange', 'focus', 'resume']) {
+if (typeof window < 'u') {
+  for (const event of 'pageshow visibilitychange focus resume'.split(' ')) {
     listen(event, () => { editing?.remaining(); checkExpiry?.(); }, true);
   }
   listen('pagehide', () => onHide?.());
