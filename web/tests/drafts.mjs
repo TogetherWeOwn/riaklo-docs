@@ -291,8 +291,8 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       }
     });
 
-    for (const lost of [false, true]) {
-      await scenario(`restore timing after typing during a ${lost ? 'lost' : 'late'} native response`, async site => {
+    for (const path of ['late', 'lost', 'second visit', 'second visit then lost', 'repeat']) {
+      await scenario(`restore timing after typing during a native response (${path})`, async site => {
         const select = await openRestore(site);
         const { page } = site;
         const committed = Promise.withResolvers();
@@ -309,22 +309,35 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
           });
           await page.route('**/typed', route => route.fulfill({ status: 204 }));
           const typed = page.waitForRequest('**/typed');
-          await select.evaluate(field => {
-            field.form.submit();
-            fetch('/committed').then(() => {
-              document.querySelector('header a').click();
-              const edit = () => {
-                const editor = document.querySelector('textarea');
-                if (!editor) return requestAnimationFrame(edit);
-                editor.value = 'Later edits';
-                editor.dispatchEvent(new Event('input', { bubbles: true }));
-                fetch('/typed');
-              };
-              requestAnimationFrame(edit);
+          const retry = path === 'repeat' && page.waitForResponse(r => r.url().includes('?/restore') && !r.request().isNavigationRequest());
+          await select.evaluate((field, path) => {
+            const until = condition => new Promise(resolve => {
+              const check = () => condition() ? resolve() : requestAnimationFrame(check);
+              check();
             });
-          });
+            field.form.submit();
+            fetch('/committed').then(async () => {
+              if (path === 'repeat') {
+                field.form.requestSubmit();
+                await until(() => !field.isConnected);
+              }
+              const revisit = path.startsWith('second visit');
+              const banner = () => document.querySelector('header a');
+              (revisit ? document.querySelector('a[href^="/?document="]') : banner()).click();
+              await until(() => document.querySelector('textarea'));
+              const editor = document.querySelector('textarea');
+              editor.value = 'Later edits';
+              editor.dispatchEvent(new Event('input', { bubbles: true }));
+              if (revisit) {
+                banner().click();
+                await until(() => !location.search);
+              }
+              fetch('/typed');
+            });
+          }, path);
           await typed;
-          if (lost) {
+          if (retry) assert.equal((await retry).status(), 409);
+          if (path.endsWith('lost')) {
             await site.open();
           } else {
             const redirected = page.waitForURL(url => url.searchParams.has('restored'), { timeout: 5000 });

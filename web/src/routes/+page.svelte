@@ -39,6 +39,10 @@
   const firstSave = $derived(!target && !revision);
   const saveError = $derived(saveRequestError ?? (form?.message ? form : undefined));
 
+  function nativeRestorePending() {
+    return document.documentElement.dataset.restoring === target;
+  }
+
   function remember(body = draftBody) {
     return rememberPendingSave(form?.scope ?? data.draftScope, { revision, target, sent, unavailable, body });
   }
@@ -78,7 +82,11 @@
     attempt = pending;
     // Nothing was sent, so this is only typed text and the page holds it again. While the member cannot edit, the stored
     // draft stays, because that may change soon.
-    if (memberCanEdit && !sent.length && !pending.unavailable) return forgetPendingSave();
+    if (memberCanEdit && !sent.length && !pending.unavailable) {
+      // A late native redirect can still replace the editor after another visit.
+      if (!nativeRestorePending()) forgetPendingSave();
+      return;
+    }
     const gone = pending.unavailable || (pending.target && pending.target !== savedDocument?.id);
     const retry = [pending.revision, ...sent].includes(savedDocument?.revision ?? '');
     const copy = 'Copy your draft to keep your changes.';
@@ -179,7 +187,7 @@
         <label for="document">Document Markdown</label>
         <!-- Until a save is confirmed, the stored copy follows the typed text, so it is never older than what the member saw. -->
         <textarea bind:this={editor} id="document" name={field('body')} rows="16" spellcheck="true" readonly={!canEdit || saving}
-          oninput={() => (sent.length || document.documentElement.dataset.restoring === target) && remember(editor?.value)}
+          oninput={() => (sent.length || nativeRestorePending()) && remember(editor?.value)}
           bind:value={() => draftBody, (body) => draft = { data, body }}></textarea>
         <input type="hidden" name="save" value={saveId} />
         <input type="hidden" name="account" value={data.account} />
