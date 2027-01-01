@@ -109,12 +109,41 @@ export function captureSubmission(data: FormData, deadline: Deadline) {
   }
 }
 
+export function clearNative(revision?: string) {
+  try {
+    const note = ss?.getItem('native-save');
+    if (note) {
+      const v = parse(note);
+      if (Array.isArray(v) && v.length === 4 && (v[0] === revision || draftDeadline({ expires: v[1], end: v[2] }).remaining() <= 0)) {
+        ss!.removeItem('native-save');
+      }
+    }
+  } catch {}
+  try {
+    if (!ls) return;
+    for (let i = ls.length; i--;) {
+      const k = ls.key(i);
+      if (!k?.startsWith('n-')) continue;
+      try {
+        const v = parse(ls.getItem(k) ?? 'null');
+        if (Array.isArray(v) && v.length === 4 && v[0] === k.slice(2)
+          && (v[0] === revision || draftDeadline({ expires: v[1], end: v[2] }).remaining() <= 0)) {
+          ls.removeItem(k);
+        }
+      } catch {}
+    }
+  } catch {
+    // Storage may be disabled.
+  }
+}
+
 export function nativeDeadline(id: string) {
   try {
     const k = ns(id);
     let note: string | null = null;
     try { note = ss!.getItem('native-save'); ss!.removeItem('native-save'); } catch {}
     try { note ??= ls!.getItem(k); ls!.removeItem(k); } catch {}
+    clearNative();
     if (!note) return;
     const [save, expires, end, expected] = parse(note);
     if (save === id && sig(stored()) === expected) return draftDeadline({ expires, end });
@@ -146,6 +175,7 @@ export function forgetPendingSave(expected?: string) {
       clearTimeout(expiryTimer);
       checkExpiry = undefined;
     }
+    if (!expected) clearNative();
   } catch {
     // Browsers can disable storage. The open editor still keeps the draft.
   }

@@ -7,7 +7,7 @@
 <script lang="ts">
   import { applyAction, deserialize } from '$app/forms';
   import { afterNavigate, beforeNavigate, onNavigate } from '$app/navigation';
-  import { nativeSave, captureSubmission, setDeadline, setHide, nativeDeadline, draftDeadline, forgetPendingSave, readPendingSave, rememberPendingSave, type SaveAttempt } from '#lib/pending-save.ts';
+  import { nativeSave, captureSubmission, setDeadline, setHide, nativeDeadline, clearNative, draftDeadline, forgetPendingSave, readPendingSave, rememberPendingSave, type SaveAttempt } from '#lib/pending-save.ts';
   import type { Document } from '#lib/server/document.ts';
   import type { PageProps } from './$types';
 
@@ -46,7 +46,8 @@
   let deadline: ReturnType<typeof draftDeadline> | undefined;
   function remember(body = draftBody, expected?: string, after?: string) {
     deadline ??= draftDeadline();
-    return rememberPendingSave(form?.scope ?? data.draftScope, { revision, target, sent, unavailable, body, after }, deadline, expected);
+    const scope = form?.message ? form.scope : data.draftScope;
+    return rememberPendingSave(scope, { revision, target, sent, unavailable, body, after }, deadline, expected);
   }
 
   function edit(body: string) {
@@ -92,6 +93,7 @@
     if (!data.enabled) return;
     const pending = readPendingSave(form ? form.scope : data.draftScope);
     const saved = savedDocument;
+    clearNative(saved?.revision);
     const ids = sent;
     if (form?.message) {
       if (!form.scope) return;
@@ -203,12 +205,13 @@
       }
       // Only retire this submission's exact entry, including the sign-in, save IDs and text.
       const head = result.type === 'success' && result.data?.savedHead as Omit<Document, 'body'>;
-      if (head && pending.entry && submission === latestSubmission) forgetPendingSave(pending.entry);
+      const switched = result.type === 'failure' && result.data?.switched === true;
+      if ((head || switched) && pending.entry && submission === latestSubmission) forgetPendingSave(pending.entry);
       // A later page owns its own editor, including any save in progress.
       if (!editor || data !== submittedData) return;
       if (result.type === 'error') {
         const requestId = result.error?.requestId;
-        const retry = result.status === undefined ? !requestId : result.status >= 500;
+        const retry = !requestId || (result.status !== undefined && result.status >= 500);
         saveRequestError = {
           requestId,
           retrySave: retry,

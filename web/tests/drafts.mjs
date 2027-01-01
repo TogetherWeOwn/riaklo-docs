@@ -447,6 +447,22 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       });
     }
 
+    await scenario('successful native save at full quota removes fallback metadata', async site => {
+      const { page, editor } = site;
+      await site.createDocument();
+      await fillExact(page);
+      await editor.fill(longer);
+      await site.submitNative();
+      await site.ready();
+      await site.saved();
+      assert.equal(await editor.inputValue(), longer);
+      const leftover = await page.evaluate(() => ({
+        ls: Object.keys(localStorage).filter(k => k.startsWith('n-')),
+        ss: sessionStorage.getItem('native-save')
+      }));
+      assert.deepEqual(leftover, { ls: [], ss: null });
+    });
+
     for (const action of ['remove', 'replace']) {
       await scenario(`delayed incoming 503 hydration respects ${action}`, async site => {
         const { page } = site;
@@ -600,6 +616,26 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
           assert.equal(await editor.inputValue(), older);
           await site.says('Your previous save was interrupted.');
         }
+      });
+    }
+
+    for (const status of [400, 403, 409, 429]) {
+      await scenario(`message-only JSON ${status} error preserves edits on Reopen`, async site => {
+        const { page, editor } = site;
+        await site.createDocument();
+        await editor.fill(older);
+        await page.route(isSave, route => route.fulfill({
+          status,
+          contentType: 'application/json',
+          body: JSON.stringify({ message: `Plain ${status}` })
+        }), { times: 1 });
+        await site.button('Save changes').click();
+        await site.says('The save could not be confirmed. Retry or reopen.');
+        await editor.fill(newer);
+        await page.getByRole('link', { name: 'Reopen saved document' }).click();
+        await site.ready();
+        assert.equal(await editor.inputValue(), newer);
+        await site.says('Your previous save was interrupted.');
       });
     }
 
@@ -1226,6 +1262,26 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       await site.unsaved();
       assert.equal(await site.editor.inputValue(), newer);
     });
+
+    for (const native of [false, true]) {
+      await scenario(`an account switch clears the previous draft before Help after a ${native ? 'native' : 'enhanced'} retry`, async site => {
+        await site.createDocument();
+        await site.editor.fill(older);
+        await site.dropSave();
+        await site.button('Save changes').click();
+        await site.says('The save could not be confirmed.');
+        await site.signIn('different-account');
+        assert.ok(await site.page.evaluate(() => sessionStorage.getItem('editor-pending-save')));
+        if (native) await site.submitNative();
+        else await site.button('Retry save').click();
+        await site.says('A different account is signed in now.');
+        assert.equal(await site.editor.inputValue(), older, 'The original editor can still copy its text');
+        await site.page.waitForFunction(() => sessionStorage.getItem('editor-pending-save') === null);
+        await site.page.getByRole('link', { name: 'Help and FAQs' }).click();
+        await site.editor.waitFor({ state: 'detached' });
+        assert.equal(await site.page.evaluate(() => sessionStorage.getItem('editor-pending-save')), null);
+      });
+    }
 
     await scenario('a refusal after the member signed in again', async site => {
       await site.createDocument();

@@ -153,7 +153,8 @@ export const actions: Actions = {
       event.locals.deniedSave = { signedIn: !!member, canExport: !switched && (member?.canExport ?? false) };
       const denied = { ...draft, deniedSave: event.locals.deniedSave };
       if (!member) return fail(401, { ...denied, message: 'Sign in again before saving. Copy your draft first.' });
-      if (switched) return fail(403, { ...denied, message: `${otherAccount} Copy your draft, then sign in to the account you wrote it in.` });
+      // An already-loaded editor falls back to its previous scope only for a nullish value.
+      if (switched) return fail(403, { ...denied, scope: '', switched, message: `${otherAccount} Copy your draft, then sign in to the account you wrote it in.` });
       return fail(403, { ...denied, message: 'You cannot save this document. Copy your draft to keep your changes.' });
     }
     if (readOnly(event)) return fail(423, { ...draft, message: `${readOnlyMessage} Copy your draft to keep your changes.` });
