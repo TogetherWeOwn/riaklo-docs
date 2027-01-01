@@ -375,6 +375,75 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       }
     });
 
+    for (const [mode, repeat] of [
+      ['ordinary', 1],
+      ['ordinary', 2],
+      ['full', 1],
+      ['full', 2],
+      ['live other', 1],
+      ['expired other', 1]
+    ]) {
+      await scenario(`a save confirmed during a same-page read-only return refreshes (${mode}, x${repeat})`, async site => {
+        const { page, editor } = site;
+        await site.createDocument();
+        if (mode.endsWith('other')) {
+          const expired = mode.startsWith('expired');
+          await editor.fill(older);
+          await site.dropSave();
+          await site.button('Save changes').click();
+          await site.says('The save could not be confirmed.');
+          await page.evaluate(expired => {
+            const draft = JSON.parse(sessionStorage.getItem('editor-pending-save'));
+            sessionStorage.setItem('editor-pending-save', JSON.stringify({
+              ...draft,
+              target: 'other-doc',
+              revision: 'other-rev',
+              sent: [],
+              body: 'A',
+              expires: Date.now() + (expired ? -60_000 : 60_000)
+            }));
+          }, expired);
+        }
+        if (mode !== 'ordinary') await fillStorage(site);
+        await editor.fill(newer);
+        const put = Promise.withResolvers();
+        const releasePut = Promise.withResolvers();
+        access.beforePut = () => {
+          put.resolve();
+          return releasePut.promise;
+        };
+        try {
+          const reply = page.waitForResponse(response => isSave(new URL(response.url())));
+          await site.button(mode.endsWith('other') ? 'Retry save' : 'Save changes').click();
+          await put.promise;
+          access.readOnly = true;
+          await holdNextRead(page);
+          const link = page.getByRole('banner').getByRole('link');
+          await link.click();
+          await page.waitForFunction(() => !!window.releaseRead);
+          if (repeat > 1) {
+            await holdNextRead(page);
+            await link.click();
+            await page.waitForTimeout(100);
+          }
+          access.beforePut = undefined;
+          releasePut.resolve();
+          assert.equal((await (await reply).json()).type, 'success');
+          await site.saved();
+          await page.evaluate(() => window.releaseRead?.());
+          await site.ready();
+          await page.waitForFunction(body => document.querySelector('textarea')?.value === body, newer);
+          await site.saved();
+          assert.equal(await editor.inputValue(), newer);
+          if (mode === 'live other') assert.equal((await storedDraft(site))?.target, 'other-doc');
+        } finally {
+          releasePut.resolve();
+          await page.evaluate(() => window.releaseRead?.()).catch(() => {});
+          access.beforePut = undefined;
+        }
+      });
+    }
+
     await scenario('a link after a reload settled a lost reply', async site => {
       await site.createDocument();
       await site.editor.fill(older);
