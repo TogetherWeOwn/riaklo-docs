@@ -243,7 +243,7 @@
     attempt = pu || (pt && !saved) ? { ...pending, unavailable: true } : pending;
     // Early typing stays visible for copying even if the old document is gone.
     // In that case leave the rejected draft in storage for a later visit.
-    if (!local) {
+    if (!local || expected) {
       setDraft(body);
       deadline = setDeadline(pending.deadline);
     } else if (len(ps) && canEdit) remember(bodyOf(draft));

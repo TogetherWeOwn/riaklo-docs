@@ -2764,7 +2764,10 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       if (blocked) await retryWithFullStorage(site, 'dropReply');
       else {
         await interruptSave(site, 'dropReply');
+        // Reserve room for the seen marker (and 'C' in C fits) while keeping the 100-char retry over quota.
+        await site.page.evaluate(() => sessionStorage.setItem('reserve-seen', 'r'.repeat(24)));
         await fillStorageTight(site);
+        await site.page.evaluate(() => sessionStorage.removeItem('reserve-seen'));
         await site.editor.fill(retry);
       }
       await holdRetryThroughHelp(site);
@@ -2803,6 +2806,34 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
         }
       });
     }
+
+    await scenario('an exhausted tab drops the already-saved fallback without losing typed C', async site => {
+      const retry = 'B'.repeat(100);
+      await interruptSave(site, 'dropReply');
+      await fillExact(site.page);
+      await site.editor.fill(retry);
+      await holdRetryThroughHelp(site);
+      await site.saved();
+      assert.equal(await site.editor.inputValue(), older);
+      assert.equal(await storedDraft(site), null);
+
+      await site.editor.fill(finalText);
+      await site.dropSave();
+      await site.button('Save changes').click();
+      await site.says('The save could not be confirmed.');
+      await releaseHeldSuccess(site);
+      await site.says('The save could not be confirmed.');
+      assert.equal(await site.editor.inputValue(), finalText);
+      assert.equal(await site.editor.isEditable(), true);
+
+      for (const visit of [site.throughHelpAndBack, () => site.page.reload().then(site.ready)]) {
+        await visit();
+        assert.equal(await site.editor.inputValue(), retry);
+        await site.saved();
+        assert.equal(await storedDraft(site), null);
+        assert.equal((await site.page.getByRole('alert').textContent()).trim(), '');
+      }
+    });
 
     async function failEditWithFullStorage(site, timing) {
       await holdAfterLostReply(site);
@@ -2974,6 +3005,39 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       await site.says('A newer revision exists.');
       assert.equal(await editor.inputValue(), 'First A');
       assert.equal((await storedDraft(site))?.body, 'First A');
+    });
+
+    await scenario('a delayed HTTP 409 first save stays recoverable after editing and undoing a competing creation', async site => {
+      const { page, editor } = site;
+      await editor.fill('First A');
+      await page.evaluate(() => {
+        const send = window.fetch;
+        window.fetch = async (...args) => {
+          const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+          if (new URL(url, location.href).search.startsWith('?/save')) {
+            window.fetch = send;
+            await new Promise(resolve => { window.releaseSave = resolve; });
+          }
+          return send(...args);
+        };
+      });
+      await site.button('Create document').click();
+      await page.waitForFunction(() => window.releaseSave !== undefined);
+      await page.getByRole('link', { name: 'Help and FAQs' }).click();
+      await editor.waitFor({ state: 'detached' });
+      await site.saveElsewhere('Replacement B', 'Create document');
+      await page.goBack();
+      await site.ready();
+      await editor.fill('Edited B');
+      await editor.fill('Replacement B');
+      await page.evaluate(() => window.releaseSave());
+      await site.says('A newer revision exists.');
+      assert.equal(await editor.inputValue(), 'First A');
+      assert.equal((await storedDraft(site))?.body, 'First A');
+      await page.reload();
+      await site.ready();
+      await site.says('A newer revision exists.');
+      assert.equal(await editor.inputValue(), 'First A');
     });
 
     await scenario('editing B before a delayed HTTP 409 first save arrives keeps B savable', async site => {

@@ -136,6 +136,10 @@ test('a save without a stored copy can refresh only without a competing draft', 
   assert.equal(canRefresh('other'), true);
   assert.equal(canRefresh('document'), false);
   assert.equal(sessionStorage.getItem('editor-pending-save'), original);
+  const blank = rememberPendingSave('member', { ...draft, target: '' }, draftDeadline());
+  assert.equal(canRefresh('document'), false);
+  assert.equal(canRefresh('other'), false);
+  assert.equal(sessionStorage.getItem('editor-pending-save'), blank);
 });
 
 test('a late confirmation can reconcile an expired slot', () => {

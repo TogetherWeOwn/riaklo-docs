@@ -167,7 +167,8 @@ export function nativeDeadline(id: string) {
 // Check storage even if the return read is still loading the editor.
 export function canRefresh(id: string) {
   try {
-    return parse(stored())?.target !== id;
+    const t = parse(stored())?.target;
+    return t !== id && t !== '';
   } catch {
     return false;
   }
