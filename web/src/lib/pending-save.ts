@@ -51,6 +51,7 @@ export function forgetPendingSave(expected?: string) {
 export function rememberPendingSave(scope: string | undefined, draft: PendingSave, { edited = false } = {}) {
   if (!scope) return;
   let expires = Date.now() + lifetime;
+  let snapshotId: string | undefined;
   let fallback: string | undefined;
   try {
     const previous = stored();
@@ -59,14 +60,17 @@ export function rememberPendingSave(scope: string | undefined, draft: PendingSav
     if (pending === null) fallback = previous;
     else if (pending.scope === scope && isArray(pending.sent) && draft.sent.includes(pending.sent.at(-1))) {
       fallback = previous;
-      // Resubmitting or reopening carries the deadline for the same draft.
-      if (!edited && Number.isFinite(pending.expires)) expires = pending.expires;
+      // Resubmitting or reopening carries the deadline and snapshot identity for the same draft.
+      if (!edited && Number.isFinite(pending.expires)) {
+        expires = pending.expires;
+        if (typeof pending.snapshotId === 'string') snapshotId = pending.snapshotId;
+      }
     }
   } catch {
     // A replacement may still fit when the old entry is unreadable.
   }
   try {
-    const value = JSON.stringify({ ...draft, scope, expires });
+    const value = JSON.stringify({ ...draft, scope, expires, snapshotId: snapshotId ?? crypto.randomUUID() });
     storage().setItem(key, value);
     return value;
   } catch {

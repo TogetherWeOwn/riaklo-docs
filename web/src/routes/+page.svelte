@@ -319,7 +319,7 @@
     {/if}
     {#if data.readOnlyMessage}<p>{data.readOnlyMessage}</p>{/if}
     {#if signedIn || form?.message}
-      <form method="POST" action={documentAction('save', target)} aria-labelledby="doc" onsubmit={submitSave}>
+      <form method="POST" action={documentAction('save', target)} aria-labelledby="doc" data-draft-scope={data.draftScope} onsubmit={submitSave}>
         <label for="text">Document Markdown</label>
         <!-- Until a save is confirmed, the stored copy follows the typed text, so it is never older than what the member saw. -->
         <textarea bind:this={editor} id="text" name={field('body')} rows="16" spellcheck="true" readonly={!canEdit || saving}

@@ -1,5 +1,6 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import errorPage from './src/error.html';
+import { captureNativeDraft, clearConfirmedNativeDraft } from './src/lib/native-draft-confirmation';
 import { secureResponse } from 'suite-web-shell/edge-security';
 import { cleanSupportUrl } from 'suite-web-shell/support-navigation';
 import { previewEnabled, type WorkerEnv } from './src/lib/server/platform';
@@ -56,6 +57,8 @@ export default {
     response.headers.set('cache-control', 'private, no-store');
     response.headers.set('x-robots-tag', 'noindex, nofollow');
     if (env.GIT_SHA) response.headers.set('x-app-revision', env.GIT_SHA);
+    const confirmedDraft = response.headers.get('x-native-draft-confirmation');
+    response.headers.delete('x-native-draft-confirmation');
     const url = new URL(request.url);
     const html = response.headers.get('content-type')?.toLowerCase().startsWith('text/html');
     const attachment = response.headers.has('content-disposition');
@@ -70,6 +73,16 @@ export default {
     const rewriter = new HTMLRewriter().on('[data-request-id]', {
       element(element) { element.setInnerContent(id); }
     });
+    if (html && url.pathname === '/') {
+      const confirmed = response.ok && confirmedDraft && /^[A-Za-z0-9_-]+\.[a-f0-9-]{36}\.(?:[a-f0-9-]{36}(?:-\d{13})?|unsent-\d{13})$/.test(confirmedDraft);
+      rewriter.on('head', {
+        element(element) {
+          const attribute = confirmed ? ' data-confirmed-draft="' + confirmedDraft + '"' : '';
+          const script = confirmed ? clearConfirmedNativeDraft + captureNativeDraft : captureNativeDraft;
+          element.append('<script nonce="' + nonce + '"' + attribute + '>' + script + '</script>', { html: true });
+        }
+      });
+    }
     const token = env.CF_WEB_ANALYTICS_TOKEN;
     if (token && /^[a-f\d]{32}$/i.test(token)) {
       rewriter.on('body', {
