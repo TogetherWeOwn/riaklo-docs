@@ -2,7 +2,7 @@
   // Only the browser submits. This identity spans editor visits in the same tab, so even two
   // retries that couldn't replace the same stored copy have distinct owners.
   let latestSubmission: { pending?: string; id: string; seen?: boolean } | undefined;
-  let lateSave = $state.raw<{ id: string; revision: string; scope?: string; creating: boolean; previous: string[]; from?: PageProps['data'] }>();
+  let lateSave = $state.raw<{ id: string; revision: string; scope?: string; creating: boolean; previous: string[]; from?: PageProps['data']; seen?: boolean }>();
   let lateRecovery = $state.raw<string>();
   let isDirty = false;
   let seenPending: string | undefined;
@@ -12,7 +12,7 @@
   import { untrack } from 'svelte';
   import { applyAction, deserialize } from '$app/forms';
   import { afterNavigate, beforeNavigate, onNavigate, preloadData } from '$app/navigation';
-  import { isStr, uuid, nativeSave, captureSubmission, setDeadline, setHide, nativeDeadline, clearNative, draftDeadline, canRefresh, forgetPendingSave, readPendingSave, rememberPendingSave, type SaveAttempt } from '#lib/pending-save.ts';
+  import { confKey, len, has, isStr, uuid, markSeen, nativeSave, captureSubmission, setDeadline, setHide, nativeDeadline, clearNative, draftDeadline, canRefresh, forgetPendingSave, readPendingSave, rememberPendingSave, type SaveAttempt } from '#lib/pending-save.ts';
   import type { Document } from '#lib/server/document.ts';
   import type { PageProps } from './$types';
 
@@ -39,21 +39,26 @@
   const q = <T extends Element>(s: string) => docEl ? docEl.querySelector<T>(s) : null;
   const alive = (visit: PageProps['data']) => editor && data === visit;
   let saveId = $state.raw<string>(q<HTMLInputElement>('[name=save]')?.value || uuid());
+  const acct = $derived(data.account);
+  const reqId = (o?: { requestId?: string } | null) => o?.requestId;
+  const revOf = (o?: { revision?: string } | null) => o?.revision;
+  const bodyOf = (o?: { body?: string } | null) => o?.body;
   // Include the account key so the browser does not restore one account's typed text into another's page.
   function field(name: string) {
-    return data.account ? `${name}-${data.account}` : name;
+    return acct ? `${name}-${acct}` : name;
   }
   function setDraft(body: string) {
     if (lateSave?.from === data) lateSave = undefined;
     draft = { data, body };
   }
   const sent = $derived(current.sent ?? []);
-  const draftBody = $derived(draft?.data === data ? draft.body : form?.body ?? savedDocument?.body ?? '');
-  const edited = $derived(draftBody !== (savedDocument?.body ?? ''));
-  const revision = $derived(current.revision ?? savedDocument?.revision ?? '');
+  const draftBody = $derived(draft?.data === data ? draft.body : bodyOf(form) ?? bodyOf(savedDocument) ?? '');
+  const edited = $derived(draftBody !== (bodyOf(savedDocument) ?? ''));
+  const revision = $derived(revOf(current) ?? revOf(savedDocument) ?? '');
   const target = $derived(current.target || savedDocument?.id || '');
   const firstSave = $derived(!target && !revision);
   const scopeOf = (d: PageProps['data']) => d.draftScope;
+  const readOnly = $derived(data.readOnlyMessage);
   const hasMsg = $derived(form?.message);
   const saveError = $derived(saveRequestError ?? (hasMsg ? form : undefined));
   const copy = 'Copy your draft to keep your changes.';
@@ -70,7 +75,7 @@
     if (body === draftBody) return;
     setDraft(body);
     deadline = setDeadline(draftDeadline());
-    if (sent.length || nativeSave === saveId) remember(body);
+    if (len(sent) || nativeSave === saveId) remember(body);
   }
 
   // The server-rendered editor already accepts input while scripts load.
@@ -105,13 +110,13 @@
   // Capture unsent text only when the next route is ready. Loading Help can take several keystrokes.
   onNavigate(() => {
     if (!canEdit) return;
-    if (sent.length && attempt?.body === draftBody) return;
-    if (sent.length) retryWrite();
+    if (len(sent) && bodyOf(attempt) === draftBody) return;
+    if (len(sent)) retryWrite();
     else if (edited) remember();
   });
 
   setHide(() => {
-    if (preHydrated && editor && canEdit && edited && !sent.length && !nativeSave && deadline) remember(draftBody, undefined, saveId);
+    if (preHydrated && editor && canEdit && edited && !len(sent) && !nativeSave && deadline) remember(draftBody, undefined, saveId);
   });
 
   function reset(clear?: boolean) {
@@ -139,13 +144,13 @@
         if (leaving) lateSave = { ...save, from: next as PageProps['data'] };
         return;
       }
-      requestId = (result.type === 'error' && result.error?.requestId) || undefined;
+      requestId = (result.type === 'error' && reqId(result.error)) || undefined;
     } catch {
       // Fall through to report the refresh error for this visit.
     } finally {
       if (confirmedRefresh === visit) confirmedRefresh = undefined;
     }
-    if (alive(visit)) refreshError = requestId || visit.requestId;
+    if (alive(visit)) refreshError = requestId || reqId(visit);
   }
 
   // A different revision may be newer. Only reread a known predecessor of this save
@@ -156,11 +161,11 @@
     if (!save || save.from === visit) return;
     const doc = savedDocument;
     lateSave = leaving ? { ...save, from: visit } : undefined;
-    if (!visit.readOnlyMessage || save.scope !== scopeOf(visit) || (doc && doc.id !== save.id)) return;
-    if (doc && (doc.revision === save.revision || !save.previous.includes(doc.revision))) {
+    if (!readOnly || save.scope !== scopeOf(visit) || (doc && doc.id !== save.id)) return;
+    if (doc && (revOf(doc) === revOf(save) || !has(save.previous, revOf(doc)!))) {
       // The return read already has the confirmed save or a subsequent edit.
       reset(true);
-    } else if (doc || (save.creating && !visit.document)) {
+    } else if (doc || (save.creating && !save.seen && !visit.document)) {
       // The save is confirmed. Keep the draft visible until the refresh finishes.
       void refreshSaved(visit, save.id, save);
     }
@@ -175,22 +180,23 @@
     const recovered = readPendingSave(f ? f.scope : scopeOf(visit));
     const saved = savedDocument;
     const ids = sent;
-    if (!expected) clearNative(saved?.revision);
+    if (!expected) clearNative(revOf(saved));
     if (f?.message) {
       const { scope, native, body: fb } = f;
       if (expected || !scope) return;
       const submitted = native && nativeDeadline(native);
       if (local) return void remember();
       const pending = recovered?.pending;
+      const ps = pending?.sent;
       const sameDoc = pending?.target === target;
-      const sameAttempt = pending?.sent.some(id => ids.includes(id));
-      const keepPending = sameDoc && !sameAttempt && (pending.after ? ids.includes(pending.after)
-        : !native && pending.sent.length && saved && fb === saved.body);
+      const sameAttempt = ps?.some(id => has(ids, id));
+      const keepPending = sameDoc && !sameAttempt && (pending.after ? has(ids, pending.after)
+        : !native && ps && len(ps) && saved && fb === bodyOf(saved));
       if ((native && !submitted) || keepPending) {
         if (sameDoc && pending) {
           setDraft(pending.body);
           deadline = setDeadline(pending.deadline);
-          if (pending.sent.length) attempt = pending;
+          if (ps && len(ps)) attempt = pending;
         } else deadline = setDeadline() || draftDeadline({ expires: 0 });
         return;
       }
@@ -204,18 +210,22 @@
     // A retry can outgrow the stored copy. Its save ID still identifies the revision
     // on the return read, but only for the exact copy that retry owns.
     const submission = latestSubmission?.pending === raw && latestSubmission;
-    const rev = saved?.revision ?? '';
+    const rev = revOf(saved) ?? '';
     const drop = () => forgetPendingSave(raw);
     const { body, target: pt, sent: ps, revision: pr, unavailable: pu } = pending;
     const exact = submission && rev === submission.id;
-    const sameBody = saved?.body === body;
-    if (submission && submission.seen && !exact && !sameBody) return void drop();
+    const sameBody = bodyOf(saved) === body;
+    const mark = () => {
+      (submission as NonNullable<typeof latestSubmission>).seen = true;
+      markSeen(pending.snapshotId);
+    };
+    if (((submission && submission.seen) || pending.seen) && !exact && !sameBody) return void drop();
     if (saved) {
       // A first save has no document ID yet. Its submitted revision can identify the new document.
       // Keep an unmatched first-save draft with different text visible as a conflict instead of hiding it.
-      if (!(pt ? pt === saved.id : exact || ps.includes(rev))) {
+      if (!(pt ? pt === saved.id : exact || has(ps, rev))) {
         if (pt || submission) {
-          if (sameBody && !pt) (submission as NonNullable<typeof latestSubmission>).seen = true;
+          if (sameBody && !pt) mark();
           return;
         }
         if (sameBody) return void drop();
@@ -225,7 +235,7 @@
         // The read can see the stored body while a retry is still in flight.
         // An exact revision retires its fallback even if the reply never arrives.
         if (submission && !exact) {
-          submission.seen = true;
+          mark();
           fallback = raw;
         } else drop();
         return;
@@ -237,11 +247,11 @@
     if (!local) {
       setDraft(body);
       deadline = setDeadline(pending.deadline);
-    } else if (ps.length && canEdit) remember(draft!.body);
+    } else if (len(ps) && canEdit) remember(bodyOf(draft));
     // Nothing was sent, so this is only typed text and the page holds it again. While the member cannot edit, the stored
     // draft stays, because that may change soon.
-    if (canEdit && !ps.length) return drop();
-    const retry = [pr, ...ps].includes(rev);
+    if (canEdit && !len(ps)) return drop();
+    const retry = pr === rev || has(ps, rev);
     saveRequestError = {
       retrySave: retry,
       recovered: true,
@@ -287,7 +297,7 @@
     const submittedData = data;
     const creating = firstSave;
     preHydrated = false;
-    formData.set('confirmation', 'inline');
+    formData.set(confKey, 'inline');
     const rev = get('revision');
     const sentIds = [...new Set([...formData.getAll('sent'), formData.get('save')].map(String))];
     attempt = { revision: rev, target, sent: sentIds };
@@ -299,7 +309,8 @@
     saveRequestError = undefined;
     saving = true;
     let result: ReturnType<typeof deserialize>;
-    const unknownError = { type: 'error' } as ReturnType<typeof deserialize>;
+    const errT = 'error';
+    const unknownError = { type: errT } as ReturnType<typeof deserialize>;
     try {
       const response = await fetch(node.action, {
         method: 'POST',
@@ -308,22 +319,24 @@
         body: new URLSearchParams(formData as unknown as URLSearchParams)
       });
       const text = await response.text();
+      const status = response.status;
       let parsed: ReturnType<typeof deserialize> | undefined;
       try {
         parsed = !text && !response.ok ? undefined : deserialize(text);
       } catch (cause) {
         if (response.ok && !response.redirected) throw cause;
       }
-      if (parsed && ['success', 'failure', 'redirect', 'error'].includes(parsed.type)) {
-        result = parsed;
-        if (result.type === 'error' || result.type === 'failure') result.status = response.status;
+      const pt = parsed?.type;
+      if (pt && has(['success', 'failure', 'redirect', errT], pt)) {
+        result = parsed!;
+        if (pt === errT || pt === 'failure') result.status = status;
       } else if (response.redirected) {
         result = { type: 'redirect', status: 303, location: response.url };
       } else if (response.ok) {
         throw new Error('Unexpected response');
       } else {
         result = isStr((parsed as { message?: unknown })?.message)
-          ? { type: 'error', status: response.status, error: parsed as unknown as App.Error }
+          ? { type: errT, status, error: parsed as unknown as App.Error }
           : unknownError;
       }
     } catch {
@@ -337,24 +350,25 @@
     if (latest) latestSubmission = undefined;
     const pendingEntry = submission.pending;
     const switched = type === 'failure' && payload?.switched;
+    const seen = submission.seen;
     if (switched && pendingEntry && latest) forgetPendingSave(pendingEntry);
     // A full tab may hold another document's draft. Refresh this save without removing that draft.
-    const reconcile = head && (latest || submission.seen) && (pendingEntry ? forgetPendingSave(pendingEntry) : canRefresh(head.id));
+    const reconcile = head && (latest || seen) && (pendingEntry ? forgetPendingSave(pendingEntry) : canRefresh(head.id));
     // A later page owns its own editor, including any save in progress.
     const stale = !alive(submittedData);
     if (reconcile && (stale || leaving)) {
-      lateSave = { ...head, scope: scopeOf(submittedData), creating, previous, from: stale ? undefined : data };
+      lateSave = { ...head, scope: scopeOf(submittedData), creating, previous, from: stale ? undefined : data, seen };
     } else if (stale && !head && !switched && latest && pendingEntry) {
-      if (submission.seen) {
+      if (seen) {
         if (isDirty) seenPending = pendingEntry;
         else forgetPendingSave(pendingEntry);
       } else lateRecovery = pendingEntry;
     }
     if (stale) return;
     try {
-      if (type === 'error') {
+      if (type === errT) {
         const { error: err, status } = result;
-        const requestId = err?.requestId;
+        const requestId = reqId(err);
         const retry = !requestId || (status as number) >= 500;
         saveRequestError = {
           requestId,
@@ -401,12 +415,12 @@
 <div class="editor">
   <h1 id="doc">Your document</h1>
   {#if !data.enabled}
-    <p>The editor is currently unavailable. Request ID <code>{data.requestId}</code></p>
+    <p>The editor is currently unavailable. Request ID <code>{reqId(data)}</code></p>
   {:else}
     {#if !signedIn}
       <form method="POST" action="/auth/start"><button>Sign in</button></form>
     {/if}
-    {#if data.readOnlyMessage}<p>{data.readOnlyMessage}</p>{/if}
+    {#if readOnly}<p>{readOnly}</p>{/if}
     {#if signedIn || hasMsg}
       <form method="POST" action={documentAction('save', target)} aria-labelledby="doc" data-draft-scope={scopeOf(data)} onsubmit={submitSave}
         onformdata={({ formData }) => deadline && captureSubmission(formData, deadline)}>
@@ -414,7 +428,7 @@
         <textarea bind:this={editor} id="text" name={field('body')} rows="16" spellcheck="true" readonly={!canEdit || saving}
           value={draftBody} oninput={event => edit(event.currentTarget.value)}></textarea>
         <input type="hidden" name="save" value={saveId} />
-        <input type="hidden" name="account" value={data.account} />
+        <input type="hidden" name="account" value={acct} />
         {#each sent as id (id)}<input type="hidden" name="sent" value={id} />{/each}
         {#key confirmed}
           <!-- Going back restores typed text on a page that opened the latest save. A restored select keeps the page from
@@ -425,20 +439,20 @@
           </select>
           <select name="sent" hidden>
             <option value={saveId} selected></option>
-            {#if savedDocument}<option value={savedDocument.revision}></option>{/if}
+            {#if savedDocument}<option value={revOf(savedDocument)}></option>{/if}
           </select>
         {/key}
-        <p role="status">{saving ? 'Saving…' : refreshError ? '' : confirmedRefresh === data ? 'Refreshing saved document…'
-          : saveError ? '' : edited ? 'Unsaved changes' : savedDocument ? 'Saved' : ''}</p>
+        <p role="status">{saving ? 'Saving…' : confirmedRefresh === data ? 'Refreshing saved document…'
+          : refreshError || saveError ? '' : edited ? 'Unsaved changes' : savedDocument ? 'Saved' : ''}</p>
         <p role="alert">
           {#if refreshError}
             Could not refresh the saved document. Reopen to see the latest version. Request ID <code>{refreshError}</code>
           {:else if saveError}
-            {(firstSave && !unavailable ? 'Create document' : 'Save') + ' failed.'} {saveError.message} {(saveError.requestId ? 'R' : 'Editor r') + 'equest ID'} <code>{saveError.requestId ?? data.requestId}</code>
+            {(firstSave && !unavailable ? 'Create document' : 'Save') + ' failed.'} {saveError.message} {(reqId(saveError) ? 'R' : 'Editor r') + 'equest ID'} <code>{reqId(saveError) ?? reqId(data)}</code>
           {/if}
         </p>
         <div class="actions">
-          {#if canEdit}<button aria-disabled={saving}>{saveError?.retrySave ? (firstSave ? 'Retry creating document' : 'Retry save') : firstSave ? 'Create document' : 'Save changes'}</button>{/if}
+          {#if canEdit}<button aria-disabled={saving}>{firstSave ? (saveError?.retrySave ? 'Retry creating' : 'Create') + ' document' : saveError?.retrySave ? 'Retry save' : 'Save changes'}</button>{/if}
           {#if refreshError || (saveError && memberCanEdit)}
             <a href="/" data-sveltekit-reload onclick={refreshError ? undefined : reopen}>Reopen saved document</a>
           {/if}
@@ -456,12 +470,12 @@
       <form method="POST" enctype="multipart/form-data"
         action={documentAction('import')}>
         <label for="import-file">Markdown or HTML file (up to 1 MB)</label>
-        {#key data.account}
+        {#key acct}
           <input id="import-file" name={field('file')} type="file" aria-describedby="import-help" accept=".md,.markdown,.htm,.html" required />
         {/key}
         <p id="import-help">HTML imports keep text, links, lists, and basic formatting. Markdown imports display raw HTML as text.</p>
-        <input type="hidden" name="revision" value={savedDocument?.revision ?? ''} />
-        <input type="hidden" name="account" value={data.account} />
+        <input type="hidden" name="revision" value={revOf(savedDocument) ?? ''} />
+        <input type="hidden" name="account" value={acct} />
         <button disabled={saving || edited || !!saveError}>
           {savedDocument ? 'Replace with imported file' : 'Import document'}
         </button>
@@ -480,7 +494,7 @@
       <details>
         <summary>Delete saved document</summary>
         <form method="POST" action={documentAction('delete')} aria-label="Delete saved document">
-          <input type="hidden" name="revision" value={savedDocument.revision} />
+          <input type="hidden" name="revision" value={revOf(savedDocument)} />
           <label><input type="checkbox" name="confirm" value="yes" required /> Permanently delete this document and all saved versions.</label>
           <button>Delete permanently</button>
         </form>

@@ -3010,7 +3010,8 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
     });
 
     for (const create of [true, false]) {
-      for (const extra of ['plain', 'edit and undo', 'lose before undo', 'second Help', 'second Help early return', 'second Help deleted']) {
+      for (const extra of ['plain', 'edit and undo', 'lose before undo', 'second Help', 'second Help early return', 'second Help deleted', 'second Help deleted new tab', 'second Help deleted read-only']) {
+        if (extra === 'second Help deleted read-only' && !create) continue;
         for (const visit of extra.startsWith('second Help') ? ['Help return'] : ['Help return', 'reload']) {
           await scenario(`a delayed lost acknowledgement after an identical return does not resurface as a false conflict (${create ? 'create' : 'update'}, ${extra}, ${visit})`, async site => {
             const { page, editor } = site;
@@ -3034,10 +3035,43 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
             } else if (extra.startsWith('second Help')) {
               await visitHelp(site);
             }
-            if (extra === 'second Help early return' || extra === 'second Help deleted') {
-              const expected = extra === 'second Help deleted' ? '' : newer;
-              if (extra === 'second Help deleted') await access.deleteDocument();
+            if (extra === 'second Help early return' || extra.startsWith('second Help deleted')) {
+              const deleted = extra.startsWith('second Help deleted');
+              const expected = deleted ? '' : newer;
+              if (deleted) await access.deleteDocument();
               else await site.saveElsewhere(newer);
+              if (extra === 'second Help deleted new tab') {
+                const [tab] = await Promise.all([
+                  site.context.waitForEvent('page'),
+                  page.evaluate(() => window.open('/', '_blank'))
+                ]);
+                try {
+                  await tab.waitForLoadState('networkidle');
+                  assert.equal(await tab.getByRole('textbox', { name: 'Document Markdown' }).inputValue(), '');
+                  assert.equal((await tab.getByRole('alert').textContent()).trim(), '');
+                  assert.equal(await tab.evaluate(() => sessionStorage.getItem('editor-pending-save')), null);
+                  await site.releaseSuccess();
+                  await tab.reload();
+                  await tab.waitForLoadState('networkidle');
+                  assert.equal(await tab.getByRole('textbox', { name: 'Document Markdown' }).inputValue(), '');
+                  assert.equal((await tab.getByRole('alert').textContent()).trim(), '');
+                } finally {
+                  await tab.close();
+                }
+                return;
+              }
+              if (extra === 'second Help deleted read-only') {
+                access.readOnly = true;
+                await page.goBack();
+                await editor.waitFor();
+                await site.ready();
+                await site.releaseSuccess();
+                await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+                assert.equal(await editor.inputValue(), '');
+                assert.equal((await page.getByRole('alert').textContent()).trim(), '');
+                assert.equal(await storedDraft(site), null);
+                return;
+              }
               await page.goBack();
               await editor.waitFor();
               await site.ready();
