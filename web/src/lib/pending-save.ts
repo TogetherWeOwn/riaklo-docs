@@ -33,7 +33,7 @@ export function forgetPendingSave(expected?: string) {
 export function rememberPendingSave(scope: string | undefined, draft: PendingSave) {
   if (!scope) return;
   try {
-    const value = JSON.stringify({ ...draft, scope, expires: Date.now() + lifetime });
+    const value = JSON.stringify({ ...draft, scope, expires: Date.now() + lifetime, snapshotId: crypto.randomUUID() });
     try {
       sessionStorage.setItem(key, value);
       return value;

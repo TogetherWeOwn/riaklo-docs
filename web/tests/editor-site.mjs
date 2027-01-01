@@ -174,6 +174,10 @@ export async function withEditorSite(exercise) {
       // Serve native downloads over HTTPS and keep the app's origin and secure-cookie checks in use.
       server.on('request', async (request, outgoing) => {
         try {
+          if (await access.beforeRequest?.(request.url) === false) {
+            outgoing.destroy();
+            return;
+          }
           const limit = Object.keys(limits).find(name => access[name]);
           const site = limit ? limitedOrigin(limit) : origin;
           const headers = { ...request.headers };
