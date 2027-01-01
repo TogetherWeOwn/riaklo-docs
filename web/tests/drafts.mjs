@@ -148,6 +148,28 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       }
     });
 
+    await scenario('typing before the editor scripts arrive survives hydration', async site => {
+      await site.createDocument();
+      const release = Promise.withResolvers();
+      await site.page.route('**/_app/**/*.js', async route => {
+        await release.promise;
+        await route.continue();
+      });
+      try {
+        await site.page.reload({ waitUntil: 'commit' });
+        await site.editor.fill(newer);
+      } finally {
+        release.resolve();
+      }
+      await site.ready();
+      assert.equal(await site.editor.inputValue(), newer);
+      await site.unsaved();
+      await site.button('Save changes').click();
+      await site.saved();
+      await site.open();
+      assert.equal(await site.editor.inputValue(), newer);
+    });
+
     for (const revision of ['its revision', 'a blank revision']) {
       await scenario(`a native save refused after a deletion, with ${revision}`, async site => {
         await site.createDocument();
@@ -478,6 +500,48 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
     const storedDraft = site => site.page.evaluate(() => JSON.parse(sessionStorage.getItem('editor-pending-save')));
     const finalText = 'C'.repeat(100);
 
+    for (const body of [older, 'Document B']) {
+      await scenario(`opening another document preserves an unsaved draft (identical body: ${body === older})`, async site => {
+        const { page, editor } = site;
+        await site.createDocument();
+        const link = page.getByRole('link', { name: 'Export text' });
+        const idA = new URL(await link.getAttribute('href'), origin).searchParams.get('document');
+        const restoreA = await access.snapshotDocument();
+        await access.deleteDocument();
+        const { id: idB } = await site.saveElsewhere(body, 'Create document');
+        assert.ok(idA && idB && idA !== idB);
+        const restoreB = await access.snapshotDocument();
+
+        const open = async id => {
+          assert.equal((await page.goto(origin + '/?document=' + id)).status(), 200);
+          await site.ready();
+        };
+        await restoreA();
+        await open(idA);
+        await editor.fill(older);
+        await site.unsaved();
+        await page.getByRole('link', { name: 'Help and FAQs' }).click();
+        await editor.waitFor({ state: 'detached' });
+        const pending = await storedDraft(site);
+        assert.equal(pending.target, idA);
+        assert.equal(pending.body, older);
+        assert.deepEqual(pending.sent, []);
+
+        await restoreB();
+        await open(idB);
+        const bodyOnB = await editor.inputValue();
+        const pendingOnB = await storedDraft(site);
+
+        await restoreA();
+        await open(idA);
+        assert.deepEqual(
+          { bodyOnB, pendingOnB, bodyOnA: await editor.inputValue() },
+          { bodyOnB: body, pendingOnB: pending, bodyOnA: older }
+        );
+        await site.unsaved();
+      });
+    }
+
     // Exhaust the browser's real quota, leaving less than 64 characters free.
     async function fillStorage(site) {
       await site.page.evaluate(() => {
@@ -753,7 +817,9 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
           return release.promise;
         };
         try {
-          const status = page.locator('form[aria-labelledby="doc"]').getByRole('status');
+          const form = page.locator('form[aria-labelledby="doc"]');
+          const status = form.getByRole('status');
+          const alert = form.getByRole('alert');
           const reply = page.waitForResponse(response => isSave(new URL(response.url())));
           await site.button(action).click();
           await put.promise;
@@ -769,7 +835,10 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
           assert.equal(await storedDraft(site), null);
           assert.equal(await editor.isEditable(), false);
           assert.equal(await editor.inputValue(), older);
-          assert.equal((await status.textContent()).trim(), 'Refreshing saved document…');
+          assert.deepEqual({
+            status: (await status.textContent()).trim(),
+            alert: (await alert.textContent()).trim()
+          }, { status: 'Refreshing saved document…', alert: '' });
 
           if (outcome === 'is lost after a newer edit') {
             access.readOnly = false;
@@ -779,8 +848,11 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
           }
           await page.evaluate(() => window.releaseRead());
           if (outcome === 'is lost') {
-            await editor.waitFor({ state: 'detached' });
-            await site.open();
+            await site.says('Could not refresh the saved document.');
+            assert.ok((await alert.locator('code').textContent()).trim());
+            assert.equal((await status.textContent()).trim(), '');
+            assert.equal(await editor.inputValue(), older);
+            await page.getByRole('link', { name: 'Reopen saved document' }).click();
           }
           if (outcome === 'is lost after a newer edit') {
             await site.ready();

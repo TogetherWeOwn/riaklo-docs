@@ -36,6 +36,15 @@
   function field(name: string) {
     return data.account ? `${name}-${data.account}` : name;
   }
+  function setDraft(body: string) {
+    draft = { data, body };
+  }
+
+  // The user can type into the server-rendered editor before the scripts arrive.
+  const initial = typeof document !== 'undefined' && document.querySelector<HTMLTextAreaElement>('textarea#text');
+  if (initial && initial.name === field('body') && initial.value !== initial.defaultValue) {
+    setDraft(initial.value);
+  }
   const sent = $derived(current.sent ?? []);
   const draftBody = $derived(draft?.data === data ? draft.body : form?.body ?? savedDocument?.body ?? '');
   const edited = $derived(draftBody !== (savedDocument?.body ?? ''));
@@ -45,8 +54,8 @@
   const saveError = $derived(saveRequestError ?? (form?.message ? form : undefined));
   const copy = 'Copy your draft to keep your changes.';
 
-  function remember(body = draftBody) {
-    return rememberPendingSave(form?.scope ?? data.draftScope, { revision, target, sent, unavailable, body });
+  function remember(body = draftBody, edited = false) {
+    return rememberPendingSave(form?.scope ?? data.draftScope, { revision, target, sent, unavailable, body }, { edited });
   }
 
   // Keep the original expiry until the matching save is confirmed. A read-only
@@ -92,6 +101,8 @@
       resetAttempt();
       draft = undefined;
     } else if (savedDocument || (creating && !data.document)) {
+      // The save is confirmed. Keep the draft visible until the refresh finishes.
+      saveRequestError = undefined;
       const refresh = { data };
       confirmedRefresh = refresh;
       void refreshSaved(data, id).catch(() => {
@@ -119,8 +130,13 @@
     // on the return read, but only for the exact copy that retry owns.
     const submission = latestSubmission?.pending === raw && latestSubmission;
     const document = savedDocument;
-    const exact = submission && document?.revision === submission.id
-      && (!pending.target || pending.target === document.id);
+    const exact = submission && document?.revision === submission.id;
+    if (document) {
+      // A first save has no document ID yet. Its submitted revision can identify the new document.
+      const matches = pending.target ? pending.target === document.id
+        : exact || pending.sent.includes(document.revision);
+      if (!matches) return;
+    }
     if (document && (document.body === pending.body || exact)) {
       // The save is confirmed, as if its reply had arrived. Text typed from here on is an ordinary edit.
       confirmed = { data, document };
@@ -137,7 +153,7 @@
     // Nothing was sent, so this is only typed text and the page holds it again. While the member cannot edit, the stored
     // draft stays, because that may change soon.
     if (memberCanEdit && !sent.length && !pending.unavailable) return forgetPendingSave(raw);
-    const gone = pending.unavailable || (pending.target && pending.target !== document?.id);
+    const gone = pending.unavailable || (pending.target && !document);
     const retry = [pending.revision, ...sent].includes(document?.revision ?? '');
     if (gone) attempt = { ...pending, unavailable: true };
     saveRequestError = {
@@ -247,12 +263,14 @@
     {/if}
     {#if data.readOnlyMessage}<p>{data.readOnlyMessage}</p>{/if}
     {#if signedIn || form?.message}
-      <form method="POST" action={documentAction('save', target)} aria-labelledby="doc" use:enhance={save}>
+      <form method="POST" action={documentAction('save', target)} aria-labelledby="doc" {@attach node => enhance(node, save).destroy}>
         <label for="text">Document Markdown</label>
         <!-- Until a save is confirmed, the stored copy follows the typed text, so it is never older than what the member saw. -->
         <textarea bind:this={editor} id="text" name={field('body')} rows="16" spellcheck="true" readonly={!canEdit || saving}
-          oninput={() => sent.length && remember(editor?.value)}
-          bind:value={() => draftBody, (body) => draft = { data, body }}></textarea>
+          value={draftBody} oninput={event => {
+            setDraft(event.currentTarget.value);
+            if (sent.length) remember(event.currentTarget.value, true);
+          }}></textarea>
         <input type="hidden" name="save" value={saveId} />
         <input type="hidden" name="account" value={data.account} />
         {#each sent as id (id)}<input type="hidden" name="sent" value={id} />{/each}
@@ -268,8 +286,8 @@
             {#if savedDocument}<option value={savedDocument.revision}></option>{/if}
           </select>
         {/key}
-        <p role="status">{saving ? 'Saving…' : saveError || refreshError ? '' : confirmedRefresh?.data === data ? 'Refreshing saved document…'
-          : edited ? 'Unsaved changes' : savedDocument ? 'Saved' : ''}</p>
+        <p role="status">{saving ? 'Saving…' : refreshError ? '' : confirmedRefresh?.data === data ? 'Refreshing saved document…'
+          : saveError ? '' : edited ? 'Unsaved changes' : savedDocument ? 'Saved' : ''}</p>
         <p role="alert">
           {#if refreshError}
             Could not refresh the saved document. Reopen to see the latest version. Request ID <code>{refreshError}</code>

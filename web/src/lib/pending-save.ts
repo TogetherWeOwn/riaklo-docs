@@ -33,23 +33,29 @@ export function forgetPendingSave(expected?: string) {
   }
 }
 
-export function rememberPendingSave(scope: string | undefined, draft: PendingSave) {
+export function rememberPendingSave(scope: string | undefined, draft: PendingSave, { edited = false } = {}) {
   if (!scope) return;
+  let expires = Date.now() + lifetime;
+  let fallback: string | undefined;
   try {
-    const value = JSON.stringify({ ...draft, scope, expires: Date.now() + lifetime });
-    try {
-      sessionStorage.setItem(key, value);
-      return value;
-    } catch {
-      // When the retry doesn't fit, it still supersedes the last stored attempt in this sign-in
-      // if confirmed. Keep that exact copy until then, just as when the write succeeded.
-      const previous = stored();
-      const pending = JSON.parse(previous);
-      // An empty slot also has to match on confirmation if even the first write didn't fit.
-      if (pending === null || (pending.scope === scope && draft.sent.includes(pending.sent.at(-1)))) return previous;
+    const previous = stored();
+    const pending = JSON.parse(previous);
+    // Keep the exact entry a confirmation can retire if the draft doesn't fit.
+    if (pending === null) fallback = previous;
+    else if (pending.scope === scope && Array.isArray(pending.sent) && draft.sent.includes(pending.sent.at(-1))) {
+      fallback = previous;
+      // Resubmitting or reopening carries the deadline for the same draft.
+      if (!edited && Number.isFinite(pending.expires)) expires = pending.expires;
     }
   } catch {
-    // An unreadable store does not block the save.
+    // A replacement may still fit when the old entry is unreadable.
+  }
+  try {
+    const value = JSON.stringify({ ...draft, scope, expires });
+    sessionStorage.setItem(key, value);
+    return value;
+  } catch {
+    return fallback;
   }
 }
 

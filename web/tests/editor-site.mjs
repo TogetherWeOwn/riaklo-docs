@@ -130,6 +130,15 @@ async function localSite(origin, key, token, access) {
     }
     access.deleteDocument = () => db.prepare('DELETE FROM documents').run();
     access.countDocuments = () => db.prepare('SELECT COUNT(*) AS count FROM documents').first('count');
+    access.snapshotDocument = async () => {
+      // The fixture API serves one document per member. Switch between saved heads without changing the session.
+      const { id, owner, revision, saved_at } = await db.prepare('SELECT * FROM documents').first();
+      return () => db.batch([
+        db.prepare('DELETE FROM documents WHERE owner = ?').bind(owner),
+        db.prepare('INSERT INTO documents (id, owner, revision, saved_at) VALUES (?, ?, ?, ?)')
+          .bind(id, owner, revision, saved_at)
+      ]);
+    };
     return worker;
   } catch (error) {
     await worker.dispose();

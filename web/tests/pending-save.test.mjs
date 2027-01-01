@@ -24,6 +24,86 @@ function full() {
   throw new DOMException('Full', 'QuotaExceededError');
 }
 
+test('a failed retry and reopen with room in the tab keep the original deadline', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const original = rememberPendingSave('member', draft);
+  const deadline = now + 15 * 60 * 1000;
+  const unchanged = { ...retry, body: draft.body };
+
+  now += 60 * 1000;
+  const submitted = rememberPendingSave('member', unchanged);
+  assert.notEqual(submitted, original);
+  now += 60 * 1000;
+  rememberPendingSave('member', unchanged);
+
+  now = deadline - 1;
+  const reopened = readPendingSave('member');
+  assert.equal(reopened.pending.body, draft.body);
+  assert.deepEqual(reopened.pending.sent, unchanged.sent);
+  assert.equal(forgetPendingSave(original), undefined);
+  now = deadline;
+  assert.equal(readPendingSave('member'), undefined);
+  assert.equal(sessionStorage.getItem('editor-pending-save'), null);
+});
+
+test('a retry that starts fitting after a full tab keeps the fallback deadline', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const original = rememberPendingSave('member', draft);
+  const deadline = now + 15 * 60 * 1000;
+
+  now = deadline - 2;
+  const write = t.mock.method(sessionStorage, 'setItem', full);
+  assert.equal(rememberPendingSave('member', retry), original);
+  assert.equal(readPendingSave('member').raw, original);
+  write.mock.restore();
+
+  now++;
+  const reopened = rememberPendingSave('member', retry);
+  assert.equal(readPendingSave('member').raw, reopened);
+  assert.equal(readPendingSave('member').pending.body, retry.body);
+  now++;
+  assert.equal(readPendingSave('member'), undefined);
+  assert.equal(sessionStorage.getItem('editor-pending-save'), null);
+});
+
+test('editing back to the submitted text gives that draft a fresh deadline', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const original = rememberPendingSave('member', draft);
+  const deadline = now + 15 * 60 * 1000;
+
+  now += 60 * 1000;
+  rememberPendingSave('member', { ...draft, body: 'New text' }, { edited: true });
+  const replacement = rememberPendingSave('member', draft, { edited: true });
+  assert.equal(forgetPendingSave(original), undefined);
+  now = deadline;
+  assert.equal(readPendingSave('member').raw, replacement);
+  assert.equal(readPendingSave('member').pending.body, draft.body);
+  now += 60 * 1000;
+  assert.equal(readPendingSave('member'), undefined);
+});
+
+for (const [label, scope, next] of [
+  ['another sign-in', 'other', retry],
+  ['an unrelated save', 'member', { ...retry, sent: ['unrelated'] }]
+]) {
+  test(`${label} gets a fresh deadline`, t => {
+    let now = 1000;
+    t.mock.method(Date, 'now', () => now);
+    rememberPendingSave('member', draft);
+    const deadline = now + 15 * 60 * 1000;
+
+    now += 60 * 1000;
+    const replacement = rememberPendingSave(scope, next);
+    now = deadline;
+    assert.equal(readPendingSave(scope).raw, replacement);
+    now += 60 * 1000;
+    assert.equal(readPendingSave(scope), undefined);
+  });
+}
+
 test('a full tab restores the previous attempt until the matching retry is confirmed', () => {
   const previous = rememberPendingSave('member', draft);
   assert.ok(previous);
