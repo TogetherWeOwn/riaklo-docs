@@ -17,12 +17,18 @@ export const captureNativeDraft = `document.addEventListener('formdata', event =
   const action = new URL(form.action).searchParams;
   if (!action.has('/save')) return;
   try {
-    const draft = JSON.parse(sessionStorage.getItem('editor-pending-save') || 'null');
+    const key = 'editor-pending-save';
+    const draft = JSON.parse(sessionStorage.getItem(key) || 'null');
+    if (!draft || draft.unavailable || !draft.scope || draft.scope !== form.dataset.draftScope) return;
     const target = action.get('document') || '';
-    if (draft?.snapshotId && !draft.unavailable &&
-        (draft.target ? draft.target === target : !target && !event.formData.get('revision'))) {
-      event.formData.set('draft-snapshot', draft.snapshotId);
+    if (draft.target ? draft.target !== target : target || draft.revision || event.formData.get('revision')) return;
+    // Give an unexpired draft from an older editor an identity before submitting it.
+    if (draft.snapshotId === undefined && draft.expires > Date.now() && typeof draft.body === 'string'
+        && typeof draft.revision === 'string' && Array.isArray(draft.sent)) {
+      draft.snapshotId = crypto.randomUUID();
+      sessionStorage.setItem(key, JSON.stringify(draft));
     }
+    if (draft.snapshotId) event.formData.set('draft-snapshot', draft.snapshotId);
   } catch {
     // Tab storage is optional and a native save can proceed without a receipt.
   }

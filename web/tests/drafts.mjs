@@ -225,6 +225,59 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       }
     }
 
+    for (const [label, saved] of [['Create document', ''], ['Save changes', 'First version']]) {
+      await scenario(`a native ${label.toLowerCase()} supersedes a pre-upgrade draft`, async site => {
+        if (saved) await site.createDocument();
+        await site.editor.fill(older);
+        await site.dropSave();
+        await site.button(label).click();
+        await site.says('The save could not be confirmed.');
+        await site.page.evaluate(() => {
+          const key = 'editor-pending-save';
+          const draft = JSON.parse(sessionStorage.getItem(key));
+          delete draft.snapshotId;
+          sessionStorage.setItem(key, JSON.stringify(draft));
+        });
+
+        const scripts = '**/_app/**/*.js';
+        await site.page.route(scripts, route => route.abort());
+        await site.open();
+        assert.equal(await site.editor.inputValue(), saved);
+        await site.editor.fill(newer);
+        await site.page.unroute(scripts);
+        const [response] = await Promise.all([
+          site.page.waitForResponse(response => response.request().method() === 'POST' && isSave(new URL(response.url()))),
+          site.submitNative()
+        ]);
+        assert.equal(response.status(), 303);
+        assert.equal(await site.editor.inputValue(), newer);
+        await site.saved();
+        assert.equal(await site.page.evaluate(() => sessionStorage.getItem('editor-pending-save')), null);
+        await site.page.reload();
+        await site.ready();
+        assert.equal(await site.editor.inputValue(), newer);
+      });
+    }
+
+    await scenario('a newer device save arrives before the native confirmation GET', async site => {
+      await site.createDocument();
+      await site.editor.fill(older);
+      await site.dropSave();
+      await site.button('Save changes').click();
+      await site.says('The save could not be confirmed.');
+      await site.editor.evaluate((element, value) => { element.value = value; }, newer);
+      access.beforeRequest = async url => {
+        if (new URL(url, origin).searchParams.has('saved')) await site.saveElsewhere('Other device');
+      };
+      try {
+        await site.submitNative();
+      } finally {
+        access.beforeRequest = undefined;
+      }
+      assert.equal(await site.editor.inputValue(), 'Other device');
+      assert.equal(await site.page.evaluate(() => sessionStorage.getItem('editor-pending-save')), null);
+    });
+
     await scenario('native confirmed save takes precedence over an older draft', async site => {
       await site.createDocument();
       await site.editor.fill(older);

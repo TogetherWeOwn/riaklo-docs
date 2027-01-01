@@ -176,7 +176,7 @@
   {/if}
   {#if data.readOnlyMessage}<p>{data.readOnlyMessage}</p>{/if}
   {#if signedIn || form?.message}
-    <form method="POST" action={documentAction('save', target)} aria-labelledby="editor-heading" use:enhance={save}>
+    <form method="POST" action={documentAction('save', target)} aria-labelledby="editor-heading" data-draft-scope={data.draftScope} {@attach node => enhance(node, save).destroy}>
       <label for="document">Document Markdown</label>
       <!-- Until a save is confirmed, the stored copy follows the typed text, so it is never older than what the member saw. -->
       <textarea bind:this={editor} id="document" name={field('body')} rows="16" spellcheck="true" readonly={!canEdit || saving}

@@ -64,7 +64,7 @@ export const load: PageServerLoad = async (event) => {
   const confirmedReceipt = cookie && scope && scope === receiptScope;
   if (cookie && confirmedReceipt) {
     event.cookies.delete(cookie, { path: '/' });
-    if (document && savedDocumentId === document.id && savedRevision === document.revision && isUuid(snapshot)) {
+    if (document && savedDocumentId === document.id && isUuid(savedRevision) && isUuid(snapshot)) {
       event.setHeaders({ 'x-native-draft-confirmation': [scope, document.id, snapshot].join('.') });
     }
   }
