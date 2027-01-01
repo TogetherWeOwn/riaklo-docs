@@ -20,8 +20,9 @@ interface PendingSave extends SaveAttempt {
   body: string;
 }
 
+const storage = () => sessionStorage;
 function stored() {
-  return sessionStorage.getItem(key) ?? 'null';
+  return storage().getItem(key) ?? 'null';
 }
 
 // A save that never fit cannot replace a draft typed on a later visit.
@@ -39,7 +40,7 @@ export function forgetPendingSave(expected?: string) {
     // A return read may have expired this copy before its confirmation arrived.
     const current = expected && stored();
     if (!expected || current === expected || current === 'null') {
-      sessionStorage.removeItem(key);
+      storage().removeItem(key);
       return true;
     }
   } catch {
@@ -66,7 +67,7 @@ export function rememberPendingSave(scope: string | undefined, draft: PendingSav
   }
   try {
     const value = JSON.stringify({ ...draft, scope, expires });
-    sessionStorage.setItem(key, value);
+    storage().setItem(key, value);
     return value;
   } catch {
     return fallback;

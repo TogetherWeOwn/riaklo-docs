@@ -466,6 +466,26 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
       }
     });
 
+    for (const native of [false, true]) {
+      await scenario(`an account switch clears the previous draft before Help after a ${native ? 'native' : 'enhanced'} retry`, async site => {
+        await site.createDocument();
+        await site.editor.fill(older);
+        await site.dropSave();
+        await site.button('Save changes').click();
+        await site.says('The save could not be confirmed.');
+        await site.signIn('different-account');
+        assert.ok(await site.page.evaluate(() => sessionStorage.getItem('editor-pending-save')));
+        if (native) await site.submitNative();
+        else await site.button('Retry save').click();
+        await site.says('A different account is signed in now.');
+        assert.equal(await site.editor.inputValue(), older, 'The original editor can still copy its text');
+        await site.page.waitForFunction(() => sessionStorage.getItem('editor-pending-save') === null);
+        await site.page.getByRole('link', { name: 'Help and FAQs' }).click();
+        await site.editor.waitFor({ state: 'detached' });
+        assert.equal(await site.page.evaluate(() => sessionStorage.getItem('editor-pending-save')), null);
+      });
+    }
+
     await scenario('a refusal after the member signed in again', async site => {
       await site.createDocument();
       await site.editor.fill(newer);
@@ -1573,6 +1593,49 @@ test('the newest draft survives a refused save and a lost reply', { skip: !!proc
         if (next) assert.ok(!(await site.page.content()).includes(newer), 'The next member sees no text');
         await site.open();
         assert.equal(await site.editor.inputValue(), next ? '' : newer);
+      });
+    }
+
+    await scenario('a delayed first-create acknowledgement does not obscure a replacement read-only document', async site => {
+      const { page, editor } = site;
+      await editor.fill('First A');
+      await site.holdThroughHelp('Create document');
+      await access.deleteDocument();
+      await site.saveElsewhere('Replacement B', 'Create document');
+      access.readOnly = true;
+      await page.goBack();
+      await site.ready();
+      assert.equal(await editor.inputValue(), 'Replacement B');
+      await site.saved();
+      await site.releaseSuccess();
+      await page.waitForFunction(() => sessionStorage.getItem('editor-pending-save') === null);
+      await site.ready();
+      assert.equal(await editor.inputValue(), 'Replacement B');
+      await site.saved();
+      assert.equal((await page.getByRole('alert').textContent()).trim(), '');
+    });
+
+    for (const visit of ['Help return', 'reload']) {
+      await scenario(`a settled identical first save does not resurface as a false conflict (${visit})`, async site => {
+        const { page, editor } = site;
+        await editor.fill(older);
+        await site.dropReply();
+        await site.button('Create document').click();
+        await site.says('The save could not be confirmed.');
+        await site.saveElsewhere(older);
+        if (visit === 'Help return') await site.throughHelpAndBack();
+        else {
+          await page.reload();
+          await site.ready();
+        }
+        await site.saved();
+        assert.equal(await editor.inputValue(), older);
+        assert.equal(await storedDraft(site), null);
+        await site.saveElsewhere(newer);
+        await page.reload();
+        await site.ready();
+        await site.saved();
+        assert.equal(await editor.inputValue(), newer);
       });
     }
 

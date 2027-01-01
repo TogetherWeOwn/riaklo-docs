@@ -43,7 +43,7 @@
   }
 
   // The user can type into the server-rendered editor before the scripts arrive.
-  const initial = typeof document !== 'undefined' && document.querySelector<HTMLTextAreaElement>('textarea#text');
+  const initial = typeof document !== 'undefined' && document.querySelector<HTMLTextAreaElement>('#text');
   if (initial && initial.name === field('body') && initial.value !== initial.defaultValue) {
     setDraft(initial.value);
   }
@@ -57,7 +57,7 @@
   const copy = 'Copy your draft to keep your changes.';
 
   function remember(body = draftBody, edited = false) {
-    return rememberPendingSave(form?.scope ?? data.draftScope, { revision, target, sent, unavailable, body }, { edited });
+    return rememberPendingSave(form?.message ? form.scope : data.draftScope, { revision, target, sent, unavailable, body }, { edited });
   }
 
   // Keep the original expiry until the matching save is confirmed. A read-only
@@ -65,14 +65,13 @@
   let leaving = false;
   beforeNavigate(({ willUnload }) => {
     leaving = !willUnload;
-    if (!canEdit) return;
-    if (sent.length && attempt?.body === draftBody) return;
-    if (edited && !saving && !willUnload) remember();
+    if (canEdit && edited && !saving && !willUnload && (!sent.length || attempt?.body !== draftBody)) remember();
   });
 
-  function resetAttempt() {
+  function reset(clear?: boolean) {
     refreshError = saveRequestError = attempt = fallback = undefined;
     saving = false;
+    if (clear) draft = undefined;
   }
 
   // Preload separately so an outage cannot replace a working editor with the error page.
@@ -85,10 +84,9 @@
       if (!editor || data !== visit) return;
       const next = result.type === 'loaded' && result.data;
       if (next && next.draftScope === visit.draftScope && next.document?.id === id) {
-        resetAttempt();
-        draft = undefined;
+        reset(true);
         data = next as PageProps['data'];
-        if (leaving) lateSave = { ...save, from: data };
+        if (leaving) lateSave = { ...save, from: next as PageProps['data'] };
       } else {
         refreshError = (result.type === 'error' && result.error?.requestId) || visit.requestId;
       }
@@ -102,31 +100,30 @@
   // A different revision may be newer. Only reread a known predecessor of this save
   // (including a retry after a lost reply), or an empty editor that beat creation.
   $effect(() => {
-    if (!lateSave || lateSave.from === data) return;
     const save = lateSave;
-    const { id, revision, scope, creating, previous } = save;
+    const visit = data;
+    if (!save || save.from === visit) return;
     const doc = savedDocument;
-    lateSave = leaving ? { ...save, from: data } : undefined;
-    if (!data.readOnlyMessage || scope !== data.draftScope) return;
-    if (doc && doc.id !== id) return;
-    if (doc && (doc.revision === revision || !previous.includes(doc.revision))) {
+    lateSave = leaving ? { ...save, from: visit } : undefined;
+    if (!visit.readOnlyMessage || save.scope !== visit.draftScope || (doc && doc.id !== save.id)) return;
+    if (doc && (doc.revision === save.revision || !save.previous.includes(doc.revision))) {
       // The return read already has the confirmed save or a subsequent edit.
-      resetAttempt();
-      draft = undefined;
-    } else if (doc || (creating && !data.document)) {
+      reset(true);
+    } else if (doc || (save.creating && !visit.document)) {
       // The save is confirmed. Keep the draft visible until the refresh finishes.
-      void refreshSaved(data, id, save);
+      void refreshSaved(visit, save.id, save);
     }
   });
 
   afterNavigate(() => {
     leaving = false;
-    resetAttempt();
+    reset();
+    const visit = data;
     // While the site is off, the page does not know whose draft it is. The draft waits.
-    if (!data.enabled) return;
+    if (!visit.enabled) return;
     // This page answers a refused save and shows the text it was sent, so a stored draft is older.
     if (form?.message) return void (form.scope ? remember() : forgetPendingSave());
-    const recovered = readPendingSave(data.draftScope);
+    const recovered = readPendingSave(visit.draftScope);
     if (!recovered) return;
     const { pending, raw } = recovered;
     // A retry can outgrow the stored copy. Its save ID still identifies the revision
@@ -134,36 +131,35 @@
     const submission = latestSubmission?.pending === raw && latestSubmission;
     const doc = savedDocument;
     const rev = doc?.revision ?? '';
-    const { body } = pending;
+    const { body, target: pt, sent: ps, revision: pr, unavailable: pu } = pending;
     const exact = submission && rev === submission.id;
     if (doc) {
       // A first save has no document ID yet. Its submitted revision can identify the new document.
       // Keep an unmatched first-save draft with different text visible as a conflict instead of hiding it.
-      const matches = pending.target ? pending.target === doc.id
-        : exact || pending.sent.includes(rev);
-      if (!matches && (pending.target || doc.body === body)) return;
+      if (!(pt ? pt === doc.id : exact || ps.includes(rev))) {
+        if (pt || submission) return;
+        if (doc.body === body) return void forgetPendingSave(raw);
+      } else if (doc.body === body || exact) {
+        // The save is confirmed, as if its reply had arrived. Text typed from here on is an ordinary edit.
+        confirmed = { data: visit, document: doc };
+        // The read can see the stored body while a retry is still in flight.
+        // An exact revision retires its fallback even if the reply never arrives.
+        if (submission && !exact) {
+          submission.seen = true;
+          fallback = raw;
+        } else forgetPendingSave(raw);
+        return;
+      }
     }
-    if (doc && (doc.body === body || exact)) {
-      // The save is confirmed, as if its reply had arrived. Text typed from here on is an ordinary edit.
-      confirmed = { data, document: doc };
-      // The read can see the stored body while a retry is still in flight.
-      // An exact revision retires its fallback even if the reply never arrives.
-      if (submission && !exact) {
-        submission.seen = true;
-        fallback = raw;
-      } else forgetPendingSave(raw);
-      return;
-    }
-    const gone = pending.unavailable || (pending.target && !doc);
-    attempt = gone ? { ...pending, unavailable: true } : pending;
+    attempt = pu || (pt && !doc) ? { ...pending, unavailable: true } : pending;
     // Early typing stays visible for copying even if the old document is gone.
     // In that case leave the rejected draft in storage for a later visit.
-    if (draft?.data !== data) setDraft(body);
-    else if (sent.length && canEdit) remember(draft.body, true);
+    if (draft?.data !== visit) setDraft(body);
+    else if (ps.length && canEdit) remember(draft.body, true);
     // Nothing was sent, so this is only typed text and the page holds it again. While the member cannot edit, the stored
     // draft stays, because that may change soon.
-    if (canEdit && !sent.length) return forgetPendingSave(raw);
-    const retry = [pending.revision, ...sent].includes(rev);
+    if (canEdit && !ps.length) return forgetPendingSave(raw);
+    const retry = [pr, ...ps].includes(rev);
     saveRequestError = {
       retrySave: retry,
       recovered: true,
@@ -187,13 +183,11 @@
     const submittedData = data;
     const creating = firstSave;
     formData.set('confirmation', 'inline');
-    attempt = {
-      revision: String(formData.get('revision') ?? ''),
-      target,
-      sent: [...new Set([...formData.getAll('sent'), formData.get('save')].map(String))]
-    };
+    const rev = String(formData.get('revision') ?? '');
+    const sentIds = [...new Set([...formData.getAll('sent'), formData.get('save')].map(String))];
+    attempt = { revision: rev, target, sent: sentIds };
     const pending = remember(body) ?? fallback;
-    const previous = [attempt.revision, ...attempt.sent];
+    const previous = [rev, ...sentIds];
     const submission: typeof latestSubmission = { pending, id: saveId };
     latestSubmission = submission;
     saveId = uuid();
@@ -201,9 +195,12 @@
     saving = true;
     return async ({ result, update }) => {
       // Only retire the exact entry held at submission, including the sign-in, save IDs and text.
-      const head = result.type === 'success' && result.data?.savedHead as Omit<Document, 'body'>;
+      const type = result.type;
+      const payload = 'data' in result ? result.data : undefined;
+      const head = type === 'success' && payload?.savedHead as Omit<Document, 'body'>;
       const latest = submission === latestSubmission;
       if (latest) latestSubmission = undefined;
+      if (type === 'failure' && payload?.switched && pending && latest) forgetPendingSave(pending);
       // A full tab may hold another document's draft. Refresh this save without removing that draft.
       const reconcile = head && (latest || submission.seen) && (pending ? forgetPendingSave(pending) : canRefresh(head.id));
       // A later page owns its own editor, including any save in progress.
@@ -213,7 +210,7 @@
       }
       if (stale) return;
       try {
-        if (result.type === 'error') {
+        if (type === 'error') {
           const requestId = result.error?.requestId;
           const retry = result.status === undefined ? !requestId : result.status >= 500;
           saveRequestError = {
@@ -225,20 +222,21 @@
           return;
         }
         if (head) {
-          confirmed = { data, document: { ...head, body } };
+          confirmed = { data: submittedData, document: { ...head, body } };
           draft = attempt = fallback = undefined;
         }
-        const focused = document.activeElement;
+        const doc = document;
+        const focused = doc.activeElement;
         await update({ refreshAll: false, reset: false, navigate: false });
         if (!editor || data !== submittedData) return;
         // The answer now says what the save was aimed at and why it was refused.
-        if (result.type === 'failure') {
+        if (type === 'failure') {
           attempt = undefined;
           remember();
         }
         const focus = { preventScroll: true };
         if (head && focused instanceof HTMLElement && focused.isConnected
-          && document.activeElement === document.body) focused.focus(focus);
+          && doc.activeElement === doc.body) focused.focus(focus);
         // The save button is gone, and copying the text comes next.
         if (unavailable) editor?.focus(focus);
       } finally {
